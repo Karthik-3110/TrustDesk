@@ -1,0 +1,485 @@
+import uuid
+
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+    text,
+)
+
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base
+
+
+# ==========================================
+# 1. USERS
+# ==========================================
+
+class User(Base):
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(
+        String(20),
+        primary_key=True,
+        server_default=text("generate_user_code()")
+    )
+
+    firebase_uid: Mapped[str] = mapped_column(
+        String(128),
+        unique=True,
+        nullable=False
+    )
+
+    full_name: Mapped[str] = mapped_column(
+        String(150),
+        nullable=False
+    )
+
+    email: Mapped[str] = mapped_column(
+        String(320),
+        unique=True,
+        nullable=False
+    )
+
+    email_verified: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        nullable=False
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+
+# ==========================================
+# 2. PLATFORM ADMINS
+# ==========================================
+
+class PlatformAdmin(Base):
+
+    __tablename__ = "platform_admins"
+
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('super_admin')",
+            name="ck_platform_admin_role"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    user_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        unique=True,
+        nullable=False
+    )
+
+    role: Mapped[str] = mapped_column(
+        String(30),
+        default="super_admin",
+        nullable=False
+    )
+
+    granted_by_user_id: Mapped[str | None] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+
+# ==========================================
+# 3. TENANTS / ORGANIZATIONS
+# ==========================================
+
+class Tenant(Base):
+
+    __tablename__ = "tenants"
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active', 'suspended')",
+            name="ck_tenant_status"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    name: Mapped[str] = mapped_column(
+        String(150),
+        nullable=False
+    )
+
+    slug: Mapped[str] = mapped_column(
+        String(150),
+        unique=True,
+        nullable=False
+    )
+
+    organization_type: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False
+    )
+
+    official_email: Mapped[str] = mapped_column(
+        String(320),
+        nullable=False
+    )
+
+    website: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True
+    )
+
+    created_by_user_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(30),
+        default="active",
+        nullable=False
+    )
+
+    public_portal_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+
+# ==========================================
+# 4. ORGANIZATION REQUESTS
+# ==========================================
+
+class OrganizationRequest(Base):
+
+    __tablename__ = "organization_requests"
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'rejected')",
+            name="ck_organization_request_status"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    requested_by_user_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+
+    organization_name: Mapped[str] = mapped_column(
+        String(150),
+        nullable=False
+    )
+
+    organization_type: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False
+    )
+
+    official_email: Mapped[str] = mapped_column(
+        String(320),
+        nullable=False
+    )
+
+    website: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True
+    )
+
+    designation: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False
+    )
+
+    purpose: Mapped[str] = mapped_column(
+        Text,
+        nullable=False
+    )
+
+    verification_file_key: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(30),
+        default="pending",
+        nullable=False
+    )
+
+    reviewed_by_user_id: Mapped[str | None] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True
+    )
+
+    approved_tenant_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=True
+    )
+
+    review_notes: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    submitted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+    reviewed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+
+# ==========================================
+# 5. MEMBERSHIPS
+# ==========================================
+
+class Membership(Base):
+
+    __tablename__ = "memberships"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "user_id",
+            name="uq_membership_tenant_user"
+        ),
+
+        CheckConstraint(
+            "role IN ('owner', 'admin', 'reviewer')",
+            name="ck_membership_role"
+        ),
+
+        CheckConstraint(
+            "status IN ('active', 'suspended')",
+            name="ck_membership_status"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+
+    user_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+
+    role: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(30),
+        default="active",
+        nullable=False
+    )
+
+    joined_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+
+# ==========================================
+# 6. INVITATIONS
+# ==========================================
+
+class Invitation(Base):
+
+    __tablename__ = "invitations"
+
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('admin', 'reviewer')",
+            name="ck_invitation_role"
+        ),
+
+        CheckConstraint(
+            "status IN ('pending', 'accepted', 'expired', 'revoked')",
+            name="ck_invitation_status"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+
+    invited_email: Mapped[str] = mapped_column(
+        String(320),
+        nullable=False
+    )
+
+    role: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False
+    )
+
+    invited_by_user_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+
+    token_hash: Mapped[str] = mapped_column(
+        String(255),
+        unique=True,
+        nullable=False
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(30),
+        default="pending",
+        nullable=False
+    )
+
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False
+    )
+
+    accepted_by_user_id: Mapped[str | None] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+    accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+
+# ==========================================
+# 7. AUDIT LOG
+# ==========================================
+
+class AuditLog(Base):
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    tenant_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=True
+    )
+
+    actor_user_id: Mapped[str | None] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True
+    )
+
+    action: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False
+    )
+
+    entity_type: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False
+    )
+
+    entity_id: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False
+    )
+
+    details: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+        nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
