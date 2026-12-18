@@ -1,4 +1,10 @@
-import { createContext, useCallback, useEffect, useState } from 'react'
+import {
+  createContext,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import apiClient from '../services/api/axios'
 import {
   logout as firebaseLogout,
@@ -13,7 +19,8 @@ export const AuthContext = createContext({
   syncError: null,
   isAuthenticated: false,
   retrySync: async () => {},
-  syncWithBackend: async () => {},
+  refreshProfile: async () => {},
+  updateProfile: async () => {},
   logout: async () => {},
 })
 
@@ -24,46 +31,67 @@ export function AuthProvider({ children }) {
   const [syncing, setSyncing] = useState(false)
   const [syncError, setSyncError] = useState(null)
 
-  const syncWithBackend = useCallback(async (targetFirebaseUser) => {
-    const activeUser = targetFirebaseUser
-    if (!activeUser) {
+  const inFlightRef = useRef({ uid: null, promise: null })
+  const lastRestoredUidRef = useRef(null)
+
+  const restoreOrSyncSession = useCallback(async (targetFirebaseUser, force = false) => {
+    if (!targetFirebaseUser || !targetFirebaseUser.emailVerified) {
       setUser(null)
       setSyncError(null)
       return null
     }
 
-    if (!activeUser.emailVerified) {
-      setUser(null)
-      setSyncError(null)
-      return null
+    const uid = targetFirebaseUser.uid
+    if (!force && inFlightRef.current.uid === uid && inFlightRef.current.promise) {
+      return inFlightRef.current.promise
     }
 
-    setSyncing(true)
-    setSyncError(null)
+    const task = (async () => {
+      setSyncing(true)
+      setSyncError(null)
 
-    try {
-      const idToken = await activeUser.getIdToken()
-      const response = await apiClient.post(
-        '/api/auth/session',
-        {},
-        {
-          headers: {
-            Authorization: `Bearer ${idToken}`,
-          },
+      try {
+        const idToken = await targetFirebaseUser.getIdToken()
+        const authHeader = { Authorization: `Bearer ${idToken}` }
+
+        try {
+          const meResponse = await apiClient.get('/api/auth/me', {
+            headers: authHeader,
+          })
+          setUser(meResponse.data)
+          lastRestoredUidRef.current = uid
+          return meResponse.data
+        } catch (meError) {
+          if (meError?.status === 404) {
+            const sessionResponse = await apiClient.post(
+              '/api/auth/session',
+              {},
+              { headers: authHeader }
+            )
+            setUser(sessionResponse.data)
+            lastRestoredUidRef.current = uid
+            return sessionResponse.data
+          }
+          throw meError
         }
-      )
-      setUser(response.data)
-      return response.data
-    } catch (error) {
-      setUser(null)
-      setSyncError(
-        error?.message ||
-          'Unable to synchronize your account with TrustDesk. Please try again.'
-      )
-      return null
-    } finally {
-      setSyncing(false)
-    }
+      } catch (error) {
+        setUser(null)
+        lastRestoredUidRef.current = null
+        setSyncError(
+          error?.message ||
+            'Unable to restore your TrustDesk profile. Please try again.'
+        )
+        return null
+      } finally {
+        setSyncing(false)
+        if (inFlightRef.current.uid === uid) {
+          inFlightRef.current = { uid: null, promise: null }
+        }
+      }
+    })()
+
+    inFlightRef.current = { uid, promise: task }
+    return task
   }, [])
 
   useEffect(() => {
@@ -75,14 +103,21 @@ export function AuthProvider({ children }) {
       setFirebaseUser(fbUser)
 
       if (!fbUser || !fbUser.emailVerified) {
+        lastRestoredUidRef.current = null
+        inFlightRef.current = { uid: null, promise: null }
         setUser(null)
         setSyncError(null)
         setLoading(false)
         return
       }
 
+      if (lastRestoredUidRef.current === fbUser.uid) {
+        setLoading(false)
+        return
+      }
+
       setLoading(true)
-      await syncWithBackend(fbUser)
+      await restoreOrSyncSession(fbUser)
       if (active) {
         setLoading(false)
       }
@@ -92,15 +127,42 @@ export function AuthProvider({ children }) {
       active = false
       unsubscribe()
     }
-  }, [syncWithBackend])
+  }, [restoreOrSyncSession])
 
   const retrySync = useCallback(async () => {
     if (!firebaseUser) return null
-    return syncWithBackend(firebaseUser)
-  }, [firebaseUser, syncWithBackend])
+    return restoreOrSyncSession(firebaseUser, true)
+  }, [firebaseUser, restoreOrSyncSession])
+
+  const refreshProfile = useCallback(async () => {
+    if (!firebaseUser || !firebaseUser.emailVerified) return null
+    const idToken = await firebaseUser.getIdToken()
+    const response = await apiClient.get('/api/auth/me', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    })
+    setUser(response.data)
+    return response.data
+  }, [firebaseUser])
+
+  const updateProfile = useCallback(
+    async (updates) => {
+      if (!firebaseUser || !firebaseUser.emailVerified) {
+        throw new Error('You must be signed in to update your profile.')
+      }
+      const idToken = await firebaseUser.getIdToken()
+      const response = await apiClient.patch('/api/auth/me', updates, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      })
+      setUser(response.data)
+      return response.data
+    },
+    [firebaseUser]
+  )
 
   const logout = useCallback(async () => {
     await firebaseLogout()
+    lastRestoredUidRef.current = null
+    inFlightRef.current = { uid: null, promise: null }
     setFirebaseUser(null)
     setUser(null)
     setSyncError(null)
@@ -120,7 +182,8 @@ export function AuthProvider({ children }) {
         syncError,
         isAuthenticated,
         retrySync,
-        syncWithBackend,
+        refreshProfile,
+        updateProfile,
         logout,
       }}
     >
