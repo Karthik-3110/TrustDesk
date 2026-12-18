@@ -1,7 +1,29 @@
-import { AlertTriangle, Loader2, LogOut, RefreshCw } from 'lucide-react'
+import { AlertTriangle, LogOut, RefreshCw } from 'lucide-react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../../hooks/useAuth'
 import { Button } from '../ui/Button'
+
+function SessionLoadingSkeleton() {
+  return (
+    <section className="mx-auto max-w-3xl px-4 py-16 sm:px-6 lg:px-8">
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-8 animate-pulse">
+        <div className="flex items-center gap-4">
+          <div className="h-14 w-14 rounded-full bg-slate-800" />
+          <div className="space-y-2.5 flex-1">
+            <div className="h-5 w-44 rounded bg-slate-800" />
+            <div className="h-3.5 w-64 rounded bg-slate-800/80" />
+          </div>
+        </div>
+        <div className="mt-8 grid gap-4 sm:grid-cols-2">
+          <div className="h-16 rounded-xl bg-slate-800/60" />
+          <div className="h-16 rounded-xl bg-slate-800/60" />
+          <div className="h-16 rounded-xl bg-slate-800/60" />
+          <div className="h-16 rounded-xl bg-slate-800/60" />
+        </div>
+      </div>
+    </section>
+  )
+}
 
 export function ProtectedRoute({ children }) {
   const {
@@ -16,14 +38,7 @@ export function ProtectedRoute({ children }) {
   const location = useLocation()
 
   if (loading || syncing) {
-    return (
-      <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 px-4">
-        <Loader2 className="h-7 w-7 animate-spin text-blue-400" />
-        <p className="text-sm text-slate-400">
-          Verifying session and synchronizing profile...
-        </p>
-      </div>
-    )
+    return <SessionLoadingSkeleton />
   }
 
   if (firebaseUser && !firebaseUser.emailVerified) {
@@ -38,7 +53,7 @@ export function ProtectedRoute({ children }) {
             <AlertTriangle className="h-5 w-5" />
           </div>
           <h1 className="text-xl font-semibold text-white">
-            Session Synchronization Failed
+            Session Restoration Failed
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-slate-300">
             {syncError}
@@ -46,7 +61,7 @@ export function ProtectedRoute({ children }) {
           <div className="mt-6 flex flex-wrap gap-3">
             <Button onClick={retrySync} variant="primary" size="sm">
               <RefreshCw className="h-4 w-4" />
-              <span>Retry Sync</span>
+              <span>Retry</span>
             </Button>
             <Button onClick={logout} variant="secondary" size="sm">
               <LogOut className="h-4 w-4" />

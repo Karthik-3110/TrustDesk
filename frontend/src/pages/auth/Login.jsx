@@ -38,7 +38,7 @@ export function Login() {
   } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
-  const redirectTo = location.state?.from?.pathname || '/outsider'
+  const redirectTo = location.state?.from?.pathname || '/profile'
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')

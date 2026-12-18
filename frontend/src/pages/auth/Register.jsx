@@ -36,7 +36,7 @@ export function Register() {
 
   useEffect(() => {
     if (isAuthenticated) {
-      navigate('/outsider', { replace: true })
+      navigate('/profile', { replace: true })
     }
   }, [isAuthenticated, navigate])
 
