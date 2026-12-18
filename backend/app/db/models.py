@@ -135,10 +135,17 @@ class Tenant(Base):
         ),
     )
 
-    id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True),
+    id: Mapped[str] = mapped_column(
+        String(20),
         primary_key=True,
-        default=uuid.uuid4
+        server_default=text("generate_tenant_id()")
+    )
+
+    organization_id: Mapped[str] = mapped_column(
+        String(20),
+        unique=True,
+        nullable=False,
+        server_default=text("generate_organization_id()")
     )
 
     name: Mapped[str] = mapped_column(
@@ -164,6 +171,11 @@ class Tenant(Base):
 
     website: Mapped[str | None] = mapped_column(
         String(255),
+        nullable=True
+    )
+
+    description: Mapped[str | None] = mapped_column(
+        Text,
         nullable=True
     )
 
@@ -239,6 +251,26 @@ class OrganizationRequest(Base):
         nullable=True
     )
 
+    description: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    contact_person: Mapped[str | None] = mapped_column(
+        String(150),
+        nullable=True
+    )
+
+    contact_email: Mapped[str | None] = mapped_column(
+        String(320),
+        nullable=True
+    )
+
+    contact_number: Mapped[str | None] = mapped_column(
+        String(40),
+        nullable=True
+    )
+
     designation: Mapped[str] = mapped_column(
         String(100),
         nullable=False
@@ -266,7 +298,8 @@ class OrganizationRequest(Base):
         nullable=True
     )
 
-    approved_tenant_id: Mapped[UUID | None] = mapped_column(
+    approved_tenant_id: Mapped[str | None] = mapped_column(
+        String(20),
         ForeignKey("tenants.id", ondelete="RESTRICT"),
         nullable=True
     )
@@ -304,7 +337,7 @@ class Membership(Base):
         ),
 
         CheckConstraint(
-            "role IN ('owner', 'admin', 'reviewer')",
+            "role IN ('owner', 'admin', 'reviewer', 'member')",
             name="ck_membership_role"
         ),
 
@@ -320,7 +353,8 @@ class Membership(Base):
         default=uuid.uuid4
     )
 
-    tenant_id: Mapped[UUID] = mapped_column(
+    tenant_id: Mapped[str] = mapped_column(
+        String(20),
         ForeignKey("tenants.id", ondelete="RESTRICT"),
         nullable=False
     )
@@ -359,7 +393,7 @@ class Invitation(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "role IN ('admin', 'reviewer')",
+            "role IN ('admin', 'reviewer', 'member')",
             name="ck_invitation_role"
         ),
 
@@ -375,7 +409,8 @@ class Invitation(Base):
         default=uuid.uuid4
     )
 
-    tenant_id: Mapped[UUID] = mapped_column(
+    tenant_id: Mapped[str] = mapped_column(
+        String(20),
         ForeignKey("tenants.id", ondelete="RESTRICT"),
         nullable=False
     )
@@ -445,7 +480,8 @@ class AuditLog(Base):
         default=uuid.uuid4
     )
 
-    tenant_id: Mapped[UUID | None] = mapped_column(
+    tenant_id: Mapped[str | None] = mapped_column(
+        String(20),
         ForeignKey("tenants.id", ondelete="RESTRICT"),
         nullable=True
     )
