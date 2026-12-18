@@ -306,6 +306,60 @@ def test_concurrent_user_registrations_get_unique_sequential_codes():
         _cleanup_test_user(*uids)
 
 
+def test_get_me_returns_404_when_user_not_synced_and_patch_updates_name():
+    unsynced_uid = f"test_unsynced_{uuid.uuid4().hex[:12]}"
+    unsynced_claims = {
+        "uid": unsynced_uid,
+        "email": f"{unsynced_uid}@example.com",
+        "email_verified": True,
+        "name": "Unsynced User",
+        "picture": "https://example.com/avatar.png",
+        "firebase": {"sign_in_provider": "google.com"},
+    }
+
+    try:
+        with patch(
+            "app.core.security.verify_firebase_id_token",
+            return_value=unsynced_claims,
+        ):
+            # GET /api/auth/me before /session must return 404
+            res_404 = client.get(
+                "/api/auth/me",
+                headers={"Authorization": "Bearer valid-unsynced"},
+            )
+            assert res_404.status_code == 404, res_404.text
+
+            # Sync via POST /api/auth/session
+            res_sync = client.post(
+                "/api/auth/session",
+                headers={"Authorization": "Bearer valid-unsynced"},
+            )
+            assert res_sync.status_code == 200, res_sync.text
+            synced = res_sync.json()
+            assert synced["profile_picture"] == "https://example.com/avatar.png"
+            assert synced["auth_provider"] == "google.com"
+
+            # PATCH /api/auth/me updates full_name only
+            res_patch = client.patch(
+                "/api/auth/me",
+                json={"full_name": "Updated Name"},
+                headers={"Authorization": "Bearer valid-unsynced"},
+            )
+            assert res_patch.status_code == 200, res_patch.text
+            assert res_patch.json()["full_name"] == "Updated Name"
+            assert res_patch.json()["id"] == synced["id"]
+
+            # Empty full_name rejected with 422
+            res_bad = client.patch(
+                "/api/auth/me",
+                json={"full_name": "   "},
+                headers={"Authorization": "Bearer valid-unsynced"},
+            )
+            assert res_bad.status_code == 422
+    finally:
+        _cleanup_test_user(unsynced_uid)
+
+
 if __name__ == "__main__":
     test_firebase_admin_initializes_from_backend_env()
     test_google_registration_and_existing_user_login_and_me()
@@ -316,4 +370,5 @@ if __name__ == "__main__":
     test_database_failure_returns_503()
     test_cors_allows_localhost_5173()
     test_concurrent_user_registrations_get_unique_sequential_codes()
+    test_get_me_returns_404_when_user_not_synced_and_patch_updates_name()
     print("ALL_AUTH_TESTS_PASSED")
