@@ -13,7 +13,7 @@ from app.core.firebase import (
     verify_firebase_id_token,
 )
 from app.db.database import get_db
-from app.db.models import User
+from app.db.models import PlatformAdmin, User
 
 logger = logging.getLogger("trustdesk.security")
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -25,6 +25,8 @@ class FirebaseClaims:
     email: str
     email_verified: bool
     name: str | None = None
+    picture: str | None = None
+    auth_provider: str | None = None
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -79,6 +81,13 @@ def get_firebase_claims(
     email = decoded.get("email")
     email_verified = bool(decoded.get("email_verified", False))
     name = decoded.get("name")
+    picture = decoded.get("picture")
+    firebase_info = decoded.get("firebase")
+    sign_in_provider = (
+        firebase_info.get("sign_in_provider")
+        if isinstance(firebase_info, dict)
+        else None
+    )
 
     if not uid or not email:
         logger.warning("Firebase token missing required uid or email claim.")
@@ -89,6 +98,8 @@ def get_firebase_claims(
         email=str(email).strip().lower(),
         email_verified=email_verified,
         name=str(name).strip() if name else None,
+        picture=str(picture).strip() if picture else None,
+        auth_provider=str(sign_in_provider).strip() if sign_in_provider else None,
     )
 
 
@@ -120,7 +131,10 @@ def get_current_user(
         ) from exc
 
     if user is None:
-        raise _unauthorized("User session is not synchronized. Please sign in again.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Synchronized user profile not found.",
+        )
 
     if not user.is_active:
         raise HTTPException(
@@ -129,3 +143,39 @@ def get_current_user(
         )
 
     return user
+
+
+def is_user_platform_admin(db: Session, user_id: str) -> bool:
+    try:
+        return (
+            db.query(PlatformAdmin.id)
+            .filter(PlatformAdmin.user_id == user_id)
+            .first()
+            is not None
+        )
+    except SQLAlchemyError as exc:
+        logger.error(
+            "Database unavailable checking platform admin status: %s",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable while verifying platform administrator status.",
+        ) from exc
+
+
+def require_platform_admin(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> User:
+    """Restrict access strictly to users registered in platform_admins."""
+    if not is_user_platform_admin(db, current_user.id):
+        logger.warning(
+            "Blocked unauthorized platform-admin access attempt by user=%s.",
+            current_user.id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Platform administrator privileges are required.",
+        )
+    return current_user
