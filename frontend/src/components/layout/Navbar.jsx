@@ -1,11 +1,13 @@
-import { LogOut, UserCheck } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
+import { Building2, ClipboardList, LogOut, ShieldCheck, UserCheck } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../hooks/useAuth'
+import { useOrganization } from '../../hooks/useOrganization'
 import { BrandLogo } from '../common/BrandLogo'
 import { Button } from '../ui/Button'
 
 export function Navbar() {
   const { user, firebaseUser, isAuthenticated, logout } = useAuth()
+  const { activeOrganization } = useOrganization()
   const navigate = useNavigate()
 
   async function handleLogout() {
@@ -20,10 +22,43 @@ export function Navbar() {
         <nav className="flex items-center gap-3">
           {isAuthenticated ? (
             <>
-              <span className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-300">
+              <Link
+                to="/requests"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-300 hover:border-blue-500/40 hover:text-white transition-colors"
+              >
+                <ClipboardList className="h-3.5 w-3.5 text-blue-400" />
+                <span className="hidden md:inline">Requests</span>
+              </Link>
+              {user?.is_platform_admin && (
+                <Link
+                  to="/admin"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-xs text-blue-300 hover:bg-blue-500/20 transition-colors"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>Admin</span>
+                </Link>
+              )}
+              <Link
+                to="/organization"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-300 hover:border-blue-500/40 hover:text-white transition-colors"
+              >
+                <Building2 className="h-3.5 w-3.5 text-blue-400" />
+                <span className="max-w-[140px] truncate">
+                  {activeOrganization
+                    ? activeOrganization.name
+                    : 'Organizations'}
+                </span>
+              </Link>
+              <Link
+                to="/profile"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-300 hover:border-blue-500/40 hover:text-white transition-colors"
+              >
                 <UserCheck className="h-3.5 w-3.5 text-blue-400" />
-                <span>{user?.full_name || user?.email}</span>
-              </span>
+                <span className="hidden sm:inline">
+                  {user?.full_name || user?.email}
+                </span>
+                <span className="sm:hidden">Profile</span>
+              </Link>
               <Button
                 type="button"
                 onClick={handleLogout}

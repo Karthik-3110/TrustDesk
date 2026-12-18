@@ -6,7 +6,12 @@ import { Login } from '../pages/auth/Login'
 import { Register } from '../pages/auth/Register'
 import { ForgotPassword } from '../pages/auth/ForgotPassword'
 import { OrganizationPage } from '../pages/organization/OrganizationPage'
+import { OrganizationMembersPage } from '../pages/organization/OrganizationMembersPage'
+import { RequestOrganizationPage } from '../pages/onboarding/RequestOrganizationPage'
+import { MyRequestsPage } from '../pages/onboarding/MyRequestsPage'
+import { RequestDetailPage } from '../pages/onboarding/RequestDetailPage'
 import { OutsiderPage } from '../pages/outsider/OutsiderPage'
+import { ProfilePage } from '../pages/profile/ProfilePage'
 import { AdminPage } from '../pages/admin/AdminPage'
 
 export function AppRoutes() {
@@ -18,10 +23,50 @@ export function AppRoutes() {
         <Route path="/register" element={<Register />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
         <Route
+          path="/profile"
+          element={
+            <ProtectedRoute>
+              <ProfilePage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/requests"
+          element={
+            <ProtectedRoute>
+              <MyRequestsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/requests/new"
+          element={
+            <ProtectedRoute>
+              <RequestOrganizationPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/requests/:requestId"
+          element={
+            <ProtectedRoute>
+              <RequestDetailPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
           path="/organization"
           element={
             <ProtectedRoute>
               <OrganizationPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/organization/members"
+          element={
+            <ProtectedRoute>
+              <OrganizationMembersPage />
             </ProtectedRoute>
           }
         />
