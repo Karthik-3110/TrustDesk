@@ -4,7 +4,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
+from app.api.onboarding import router as onboarding_router
+from app.api.organizations import router as organizations_router
 from app.core.config import settings
 from app.db.database import get_db
 
@@ -25,6 +28,9 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(organizations_router)
+app.include_router(onboarding_router)
+app.include_router(admin_router)
 
 
 @app.get("/")
