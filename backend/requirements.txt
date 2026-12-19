@@ -6,3 +6,10 @@ psycopg[binary]
 python-dotenv
 pydantic-settings
 firebase-admin
+python-multipart
+joblib
+scikit-learn>=1.6.1
+pymupdf
+python-docx
+pillow
+rapidocr-onnxruntime
