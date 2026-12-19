@@ -303,6 +303,93 @@ def list_organization_members(
         ) from exc
 
 
+ALLOWED_OWNER_ASSIGNABLE_ROLES = {"admin", "reviewer", "member"}
+
+
+def owner_update_member_role(
+    db: Session,
+    *,
+    tenant: Tenant,
+    actor_user: User,
+    target_user_id: str,
+    new_role: str,
+) -> tuple[Membership, User]:
+    """Allow an Organization Owner to change a member's role within their organization."""
+    cleaned_role = new_role.strip().lower()
+    if cleaned_role not in ALLOWED_OWNER_ASSIGNABLE_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Organization owners can assign roles: admin, reviewer, or member.",
+        )
+
+    try:
+        row = (
+            db.query(Membership, User)
+            .join(User, User.id == Membership.user_id)
+            .filter(
+                Membership.tenant_id == tenant.id,
+                Membership.user_id == target_user_id.strip(),
+            )
+            .first()
+        )
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Organization member not found.",
+            )
+
+        membership, target_user = row
+        previous_role = membership.role
+        if previous_role == cleaned_role:
+            return membership, target_user
+
+        if previous_role == "owner":
+            active_owner_count = (
+                db.query(func.count(Membership.id))
+                .filter(
+                    Membership.tenant_id == tenant.id,
+                    Membership.role == "owner",
+                    Membership.status == "active",
+                )
+                .scalar()
+            )
+            if int(active_owner_count or 0) <= 1:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Cannot downgrade the last active owner of an organization.",
+                )
+
+        membership.role = cleaned_role
+        record_audit_event(
+            db,
+            tenant_id=tenant.id,
+            actor_user_id=actor_user.id,
+            action="membership.role_changed",
+            entity_type="membership",
+            entity_id=str(membership.id),
+            details={
+                "organization_id": tenant.organization_id,
+                "user_id": target_user.id,
+                "previous_role": previous_role,
+                "new_role": cleaned_role,
+                "assigned_by": "organization_owner",
+            },
+        )
+        db.commit()
+        db.refresh(membership)
+        return membership, target_user
+    except HTTPException:
+        db.rollback()
+        raise
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.error("Database error updating member role: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable while updating member role.",
+        ) from exc
+
+
 def remove_organization_member(
     db: Session,
     *,

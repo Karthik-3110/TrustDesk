@@ -98,6 +98,10 @@ class OrganizationResponse(BaseModel):
     created_at: datetime
 
 
+class OwnerUpdateMemberRoleRequest(BaseModel):
+    role: str
+
+
 class OrganizationMemberResponse(BaseModel):
     user_id: str
     full_name: str
@@ -209,3 +213,47 @@ def list_organization_members_endpoint(
         )
         for membership, user in rows
     ]
+
+
+@router.patch(
+    "/{organization_id}/members/{user_id}/role",
+    response_model=OrganizationMemberResponse,
+)
+def owner_update_member_role_endpoint(
+    user_id: str,
+    payload: OwnerUpdateMemberRoleRequest,
+    access: OrganizationAccess = Depends(require_organization_owner),
+    db: Session = Depends(get_db),
+) -> OrganizationMemberResponse:
+    membership, user = organization_service.owner_update_member_role(
+        db,
+        tenant=access.tenant,
+        actor_user=access.user,
+        target_user_id=user_id,
+        new_role=payload.role,
+    )
+    return OrganizationMemberResponse(
+        user_id=user.id,
+        full_name=user.full_name,
+        email=user.email,
+        role=membership.role,
+        status=membership.status,
+        joined_at=membership.joined_at,
+    )
+
+
+@router.delete(
+    "/{organization_id}/members/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def owner_remove_member_endpoint(
+    user_id: str,
+    access: OrganizationAccess = Depends(require_organization_owner),
+    db: Session = Depends(get_db),
+) -> None:
+    organization_service.remove_organization_member(
+        db,
+        tenant=access.tenant,
+        actor_user=access.user,
+        target_user_id=user_id,
+    )
