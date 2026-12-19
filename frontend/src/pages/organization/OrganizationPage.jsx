@@ -4,6 +4,7 @@ import {
   Building2,
   CheckCircle2,
   ExternalLink,
+  FileSearch,
   Globe,
   Loader2,
   Pencil,
@@ -13,6 +14,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
+import { PendingInvitationsSection } from '../../components/common/PendingInvitationsSection'
 import { Button } from '../../components/ui/Button'
 import { useOrganization } from '../../hooks/useOrganization'
 
@@ -119,7 +121,8 @@ export function OrganizationPage() {
 
   if (organizations.length === 0) {
     return (
-      <section className="mx-auto max-w-2xl px-4 py-16 sm:px-6 lg:px-8">
+      <section className="mx-auto max-w-3xl px-4 py-14 sm:px-6 lg:px-8 space-y-6">
+        <PendingInvitationsSection />
         <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-8 text-center">
           <div className="mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-xl border border-blue-500/30 bg-blue-600/15 text-blue-400">
             <Building2 className="h-6 w-6" />
@@ -129,7 +132,7 @@ export function OrganizationPage() {
           </h1>
           <p className="mt-2 text-sm text-slate-400 max-w-md mx-auto">
             Organizations are provisioned after Platform Administrator approval.
-            Submit an onboarding request to get started.
+            Submit an onboarding request or accept a pending invitation above.
           </p>
           <div className="mt-6">
             <Button to="/requests/new" variant="primary" size="md">
@@ -206,6 +209,10 @@ export function OrganizationPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              <Button to="/organization/documents" variant="primary" size="sm">
+                <FileSearch className="h-4 w-4" />
+                <span>Documents &amp; Sentinel</span>
+              </Button>
               <Button to="/organization/members" variant="secondary" size="sm">
                 <Users className="h-4 w-4" />
                 <span>Members ({activeOrganization.member_count})</span>
@@ -372,6 +379,8 @@ export function OrganizationPage() {
           </dl>
         </div>
       )}
+
+      <PendingInvitationsSection />
     </section>
   )
 }

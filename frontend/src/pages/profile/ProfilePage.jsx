@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
+import { PendingInvitationsSection } from '../../components/common/PendingInvitationsSection'
 import { Button } from '../../components/ui/Button'
 import { useAuth } from '../../hooks/useAuth'
 
@@ -305,6 +306,8 @@ export function ProfilePage() {
           </div>
         </dl>
       </div>
+
+      <PendingInvitationsSection />
     </section>
   )
 }
