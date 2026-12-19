@@ -57,7 +57,7 @@ def _serialize_profile(
         email=user.email,
         email_verified=user.email_verified,
         is_active=user.is_active,
-        is_platform_admin=is_user_platform_admin(db, user.id),
+        is_platform_admin=is_user_platform_admin(db, user),
         created_at=user.created_at,
         profile_picture=claims.picture,
         auth_provider=claims.auth_provider,

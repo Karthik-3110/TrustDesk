@@ -7,6 +7,7 @@ from firebase_admin import auth as firebase_auth
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.firebase import (
     FirebaseConfigError,
     FirebaseServiceUnavailableError,
@@ -145,11 +146,19 @@ def get_current_user(
     return user
 
 
-def is_user_platform_admin(db: Session, user_id: str) -> bool:
+def is_user_platform_admin(db: Session, user: User) -> bool:
+    """
+    Determine whether the user is the designated Super Admin.
+    When TRUSTDESK_SUPERADMIN_FIREBASE_UID is configured, only that exact
+    Firebase UID is granted Super Admin access.
+    """
+    if settings.superadmin_firebase_uid:
+        return user.firebase_uid == settings.superadmin_firebase_uid
+
     try:
         return (
             db.query(PlatformAdmin.id)
-            .filter(PlatformAdmin.user_id == user_id)
+            .filter(PlatformAdmin.user_id == user.id)
             .first()
             is not None
         )
@@ -168,8 +177,8 @@ def require_platform_admin(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> User:
-    """Restrict access strictly to users registered in platform_admins."""
-    if not is_user_platform_admin(db, current_user.id):
+    """Restrict access strictly to the designated Super Admin."""
+    if not is_user_platform_admin(db, current_user):
         logger.warning(
             "Blocked unauthorized platform-admin access attempt by user=%s.",
             current_user.id,
