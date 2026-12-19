@@ -8,7 +8,9 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -398,7 +400,7 @@ class Invitation(Base):
         ),
 
         CheckConstraint(
-            "status IN ('pending', 'accepted', 'expired', 'revoked')",
+            "status IN ('pending', 'accepted', 'rejected', 'expired', 'revoked')",
             name="ck_invitation_status"
         ),
     )
@@ -465,6 +467,11 @@ class Invitation(Base):
         nullable=True
     )
 
+    rejected_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
 
 # ==========================================
 # 7. AUDIT LOG
@@ -518,4 +525,131 @@ class AuditLog(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False
+    )
+
+
+# ==========================================
+# 8. DOCUMENTS (SENTINEL SCREENING)
+# ==========================================
+
+class Document(Base):
+
+    __tablename__ = "documents"
+
+    __table_args__ = (
+        CheckConstraint(
+            "extraction_status IN ('completed', 'empty', 'failed', 'password_protected')",
+            name="ck_document_extraction_status"
+        ),
+        CheckConstraint(
+            "scan_status IN ('safe', 'suspicious', 'requires_review', 'failed')",
+            name="ck_document_scan_status"
+        ),
+        CheckConstraint(
+            "risk_level IN ('LOW', 'HIGH', 'REVIEW')",
+            name="ck_document_risk_level"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(20),
+        primary_key=True,
+        server_default=text("generate_document_id()")
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+
+    organization_id: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False
+    )
+
+    uploaded_by_user_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+
+    filename: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False
+    )
+
+    content_type: Mapped[str | None] = mapped_column(
+        String(150),
+        nullable=True
+    )
+
+    file_size_bytes: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False
+    )
+
+    extraction_status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False
+    )
+
+    page_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    chunk_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    scan_status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False
+    )
+
+    risk_level: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False
+    )
+
+    safe_probability: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True
+    )
+
+    suspicious_probability: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True
+    )
+
+    model_version: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False
+    )
+
+    screening_summary: Mapped[str] = mapped_column(
+        Text,
+        nullable=False
+    )
+
+    suspicious_chunks: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+        nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+    scanned_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
     )
