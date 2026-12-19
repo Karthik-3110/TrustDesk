@@ -30,6 +30,18 @@ export async function fetchOrganizationMembers(organizationId) {
   return response.data
 }
 
+export async function updateOrganizationMemberRoleApi(
+  organizationId,
+  userId,
+  role
+) {
+  const response = await apiClient.patch(
+    `/api/organizations/${organizationId}/members/${userId}/role`,
+    { role }
+  )
+  return response.data
+}
+
 export async function removeOrganizationMemberApi(organizationId, userId) {
   await apiClient.delete(
     `/api/organizations/${organizationId}/members/${userId}`

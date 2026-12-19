@@ -16,18 +16,27 @@ export async function fetchOrganizationInvitations(organizationId) {
 }
 
 export async function revokeInvitationApi(organizationId, invitationId) {
-  const response = await apiClient.post(
-    `/api/organizations/${organizationId}/invitations/${invitationId}/revoke`
+  const response = await apiClient.delete(
+    `/api/organizations/${organizationId}/invitations/${invitationId}`
   )
   return response.data
 }
 
-export async function validateInvitationApi(token) {
-  const response = await apiClient.get(`/api/invitations/${token}`)
+export async function fetchMyInvitations() {
+  const response = await apiClient.get('/api/me/invitations')
   return response.data
 }
 
-export async function acceptInvitationApi(token) {
-  const response = await apiClient.post(`/api/invitations/${token}/accept`)
+export async function acceptMyInvitationApi(invitationId) {
+  const response = await apiClient.post(
+    `/api/me/invitations/${invitationId}/accept`
+  )
+  return response.data
+}
+
+export async function rejectMyInvitationApi(invitationId) {
+  const response = await apiClient.post(
+    `/api/me/invitations/${invitationId}/reject`
+  )
   return response.data
 }
