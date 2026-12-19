@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: trustdesk-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: cd backend && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SENTINEL_MODEL_PATH
+        value: ../ml/sentinel_english_model.pkl
+      - key: SENTINEL_MODEL_VERSION
+        value: sentinel_english_v1
+      - key: SENTINEL_THRESHOLD
+        value: "0.50"
+      - key: SENTINEL_REVIEW_THRESHOLD
+        value: "0.40"
