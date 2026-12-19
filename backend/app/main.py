@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -6,17 +8,27 @@ from sqlalchemy.orm import Session
 
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
+from app.api.documents import router as documents_router
+from app.api.invitations import router as invitations_router
 from app.api.onboarding import router as onboarding_router
 from app.api.organizations import router as organizations_router
 from app.core.config import settings
 from app.db.database import get_db
+from app.services.sentinel_service import sentinel_service
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    sentinel_service.load_model()
+    yield
 
 
 # Create FastAPI application
 app = FastAPI(
     title="TrustDesk API",
     description="Secure Multi-Tenant Document Intelligence Platform",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -31,6 +43,8 @@ app.include_router(auth_router)
 app.include_router(organizations_router)
 app.include_router(onboarding_router)
 app.include_router(admin_router)
+app.include_router(invitations_router)
+app.include_router(documents_router)
 
 
 @app.get("/")
