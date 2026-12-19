@@ -37,18 +37,20 @@ class InvitationResponse(BaseModel):
     expires_at: datetime
     created_at: datetime
     accepted_at: datetime | None
+    rejected_at: datetime | None = None
 
 
-class InvitationCreateResponse(InvitationResponse):
-    invitation_token: str
-
-
-class InvitationPreviewResponse(BaseModel):
+class MyInvitationResponse(BaseModel):
+    id: UUID
     organization_id: str
+    tenant_id: str
     organization_name: str
     invited_email: str
     role: str
+    invited_by_name: str
+    invited_by_email: str
     status: str
+    created_at: datetime
     expires_at: datetime
 
 
@@ -62,21 +64,21 @@ class InvitationAcceptResponse(BaseModel):
 
 @router.post(
     "/api/organizations/{organization_id}/invitations",
-    response_model=InvitationCreateResponse,
+    response_model=InvitationResponse,
     status_code=status.HTTP_201_CREATED,
 )
 def create_invitation_endpoint(
     payload: InvitationCreateRequest,
     access: OrganizationAccess = Depends(require_organization_owner),
     db: Session = Depends(get_db),
-) -> InvitationCreateResponse:
-    inv, raw_token = invitation_service.create_invitation(
+) -> InvitationResponse:
+    inv = invitation_service.create_invitation(
         db,
         access=access,
         invited_email=payload.invited_email,
         role=payload.role,
     )
-    return InvitationCreateResponse(
+    return InvitationResponse(
         id=inv.id,
         organization_id=access.tenant.organization_id,
         tenant_id=access.tenant.id,
@@ -86,7 +88,7 @@ def create_invitation_endpoint(
         expires_at=inv.expires_at,
         created_at=inv.created_at,
         accepted_at=inv.accepted_at,
-        invitation_token=raw_token,
+        rejected_at=inv.rejected_at,
     )
 
 
@@ -112,13 +114,14 @@ def list_invitations_endpoint(
             expires_at=inv.expires_at,
             created_at=inv.created_at,
             accepted_at=inv.accepted_at,
+            rejected_at=inv.rejected_at,
         )
         for inv in rows
     ]
 
 
-@router.post(
-    "/api/organizations/{organization_id}/invitations/{invitation_id}/revoke",
+@router.delete(
+    "/api/organizations/{organization_id}/invitations/{invitation_id}",
     response_model=InvitationResponse,
 )
 def revoke_invitation_endpoint(
@@ -139,39 +142,50 @@ def revoke_invitation_endpoint(
         expires_at=inv.expires_at,
         created_at=inv.created_at,
         accepted_at=inv.accepted_at,
+        rejected_at=inv.rejected_at,
     )
 
 
 @router.get(
-    "/api/invitations/{token}",
-    response_model=InvitationPreviewResponse,
+    "/api/me/invitations",
+    response_model=list[MyInvitationResponse],
 )
-def validate_invitation_endpoint(
-    token: str,
+def list_my_invitations_endpoint(
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> InvitationPreviewResponse:
-    inv, tenant = invitation_service.validate_invitation_token(db, raw_token=token)
-    return InvitationPreviewResponse(
-        organization_id=tenant.organization_id,
-        organization_name=tenant.name,
-        invited_email=inv.invited_email,
-        role=inv.role,
-        status=inv.status,
-        expires_at=inv.expires_at,
+) -> list[MyInvitationResponse]:
+    rows = invitation_service.list_my_pending_invitations(
+        db, current_user=current_user
     )
+    return [
+        MyInvitationResponse(
+            id=inv.id,
+            organization_id=tenant.organization_id,
+            tenant_id=tenant.id,
+            organization_name=tenant.name,
+            invited_email=inv.invited_email,
+            role=inv.role,
+            invited_by_name=inviter.full_name,
+            invited_by_email=inviter.email,
+            status=inv.status,
+            created_at=inv.created_at,
+            expires_at=inv.expires_at,
+        )
+        for inv, tenant, inviter in rows
+    ]
 
 
 @router.post(
-    "/api/invitations/{token}/accept",
+    "/api/me/invitations/{invitation_id}/accept",
     response_model=InvitationAcceptResponse,
 )
-def accept_invitation_endpoint(
-    token: str,
+def accept_my_invitation_endpoint(
+    invitation_id: UUID,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> InvitationAcceptResponse:
-    _, tenant, membership = invitation_service.accept_invitation(
-        db, raw_token=token, current_user=current_user
+    _, tenant, membership = invitation_service.accept_my_invitation(
+        db, invitation_id=invitation_id, current_user=current_user
     )
     return InvitationAcceptResponse(
         organization_id=tenant.organization_id,
@@ -179,4 +193,30 @@ def accept_invitation_endpoint(
         organization_name=tenant.name,
         role=membership.role,
         status=membership.status,
+    )
+
+
+@router.post(
+    "/api/me/invitations/{invitation_id}/reject",
+    response_model=InvitationResponse,
+)
+def reject_my_invitation_endpoint(
+    invitation_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> InvitationResponse:
+    inv = invitation_service.reject_my_invitation(
+        db, invitation_id=invitation_id, current_user=current_user
+    )
+    return InvitationResponse(
+        id=inv.id,
+        organization_id="",
+        tenant_id=inv.tenant_id,
+        invited_email=inv.invited_email,
+        role=inv.role,
+        status=inv.status,
+        expires_at=inv.expires_at,
+        created_at=inv.created_at,
+        accepted_at=inv.accepted_at,
+        rejected_at=inv.rejected_at,
     )
