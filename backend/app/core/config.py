@@ -32,6 +32,39 @@ class Settings:
         self.firebase_service_account_json: str | None = os.getenv(
             "FIREBASE_SERVICE_ACCOUNT_JSON"
         )
+        self.app_env: str = os.getenv("APP_ENV", "development").strip().lower()
+        raw_superadmin_uid = os.getenv("TRUSTDESK_SUPERADMIN_FIREBASE_UID")
+        self.superadmin_firebase_uid: str | None = (
+            raw_superadmin_uid.strip() if raw_superadmin_uid and raw_superadmin_uid.strip() else None
+        )
+
+        # Sentinel ML configuration
+        raw_model_path = os.getenv("SENTINEL_MODEL_PATH")
+        if raw_model_path and raw_model_path.strip():
+            candidate = Path(raw_model_path.strip())
+            self.sentinel_model_path: Path = (
+                candidate if candidate.is_absolute() else (BACKEND_DIR / candidate).resolve()
+            )
+        else:
+            self.sentinel_model_path = (
+                PROJECT_ROOT / "ml" / "sentinel_english_model.pkl"
+            ).resolve()
+
+        self.sentinel_model_version: str = os.getenv(
+            "SENTINEL_MODEL_VERSION", "sentinel_english_v1"
+        )
+        self.sentinel_threshold: float = float(
+            os.getenv("SENTINEL_THRESHOLD", "0.50")
+        )
+        self.sentinel_review_threshold: float = float(
+            os.getenv("SENTINEL_REVIEW_THRESHOLD", "0.45")
+        )
+        self.max_upload_bytes: int = int(
+            os.getenv("MAX_UPLOAD_BYTES", str(15 * 1024 * 1024))
+        )
+        self.max_document_pages: int = int(
+            os.getenv("MAX_DOCUMENT_PAGES", "100")
+        )
 
 
 settings = Settings()
