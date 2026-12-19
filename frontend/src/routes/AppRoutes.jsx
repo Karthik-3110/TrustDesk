@@ -6,6 +6,7 @@ import { Login } from '../pages/auth/Login'
 import { Register } from '../pages/auth/Register'
 import { ForgotPassword } from '../pages/auth/ForgotPassword'
 import { OrganizationPage } from '../pages/organization/OrganizationPage'
+import { OrganizationDocumentsPage } from '../pages/organization/OrganizationDocumentsPage'
 import { OrganizationMembersPage } from '../pages/organization/OrganizationMembersPage'
 import { RequestOrganizationPage } from '../pages/onboarding/RequestOrganizationPage'
 import { MyRequestsPage } from '../pages/onboarding/MyRequestsPage'
@@ -59,6 +60,14 @@ export function AppRoutes() {
           element={
             <ProtectedRoute>
               <OrganizationPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/organization/documents"
+          element={
+            <ProtectedRoute>
+              <OrganizationDocumentsPage />
             </ProtectedRoute>
           }
         />
