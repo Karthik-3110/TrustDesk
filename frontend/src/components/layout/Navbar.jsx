@@ -7,7 +7,7 @@ import { Button } from '../ui/Button'
 
 export function Navbar() {
   const { user, firebaseUser, isAuthenticated, logout } = useAuth()
-  const { activeOrganization } = useOrganization()
+  const { activeOrganization, pendingInvitations } = useOrganization()
   const navigate = useNavigate()
 
   async function handleLogout() {
@@ -48,6 +48,11 @@ export function Navbar() {
                     ? activeOrganization.name
                     : 'Organizations'}
                 </span>
+                {pendingInvitations.length > 0 && (
+                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] font-semibold text-white">
+                    {pendingInvitations.length}
+                  </span>
+                )}
               </Link>
               <Link
                 to="/profile"
