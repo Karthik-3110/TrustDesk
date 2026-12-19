@@ -29,7 +29,7 @@ def create_invitation(
     invited_email: str,
     role: str,
     expires_in_days: int = 7,
-) -> tuple[Invitation, str]:
+) -> Invitation:
     cleaned_email = invited_email.strip().lower()
     cleaned_role = role.strip().lower()
 
@@ -40,13 +40,24 @@ def create_invitation(
         )
 
     try:
+        # Registered users only: verify target email belongs to an active TrustDesk user
+        target_user = (
+            db.query(User)
+            .filter(func.lower(User.email) == cleaned_email)
+            .first()
+        )
+        if target_user is None or not target_user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="This email is not registered in TrustDesk. The user must register first before being invited.",
+            )
+
         existing_member = (
             db.query(Membership.id)
-            .join(User, User.id == Membership.user_id)
             .filter(
                 Membership.tenant_id == access.tenant.id,
+                Membership.user_id == target_user.id,
                 Membership.status == "active",
-                func.lower(User.email) == cleaned_email,
             )
             .first()
         )
@@ -70,19 +81,18 @@ def create_invitation(
             if existing_pending.expires_at > now:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="A pending invitation already exists for this email address.",
+                    detail="A pending invitation already exists for this user.",
                 )
             existing_pending.status = "expired"
 
-        raw_token = secrets.token_urlsafe(32)
-        token_hash = _hash_token(raw_token)
+        internal_token_hash = _hash_token(secrets.token_urlsafe(32))
 
         invitation = Invitation(
             tenant_id=access.tenant.id,
             invited_email=cleaned_email,
             role=cleaned_role,
             invited_by_user_id=access.user.id,
-            token_hash=token_hash,
+            token_hash=internal_token_hash,
             status="pending",
             expires_at=now + timedelta(days=expires_in_days),
         )
@@ -104,7 +114,7 @@ def create_invitation(
         )
         db.commit()
         db.refresh(invitation)
-        return invitation, raw_token
+        return invitation
     except HTTPException:
         db.rollback()
         raise
@@ -199,78 +209,79 @@ def revoke_invitation(
         ) from exc
 
 
-def validate_invitation_token(
-    db: Session, *, raw_token: str
-) -> tuple[Invitation, Tenant]:
-    cleaned_token = raw_token.strip()
-    if not cleaned_token:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invitation token is required.",
-        )
-
-    token_hash = _hash_token(cleaned_token)
+def list_my_pending_invitations(
+    db: Session, *, current_user: User
+) -> list[tuple[Invitation, Tenant, User]]:
+    """Return all active pending in-app invitations for the authenticated user's email."""
+    user_email = current_user.email.strip().lower()
+    now = datetime.now(timezone.utc)
     try:
-        row = (
-            db.query(Invitation, Tenant)
+        rows = (
+            db.query(Invitation, Tenant, User)
             .join(Tenant, Tenant.id == Invitation.tenant_id)
-            .filter(Invitation.token_hash == token_hash)
-            .first()
-        )
-        if row is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Invitation not found or invalid.",
+            .join(User, User.id == Invitation.invited_by_user_id)
+            .filter(
+                func.lower(Invitation.invited_email) == user_email,
+                Invitation.status == "pending",
+                Tenant.status == "active",
             )
-        inv, tenant = row
-        now = datetime.now(timezone.utc)
-        if inv.status == "pending" and inv.expires_at <= now:
-            inv.status = "expired"
+            .order_by(Invitation.created_at.desc())
+            .all()
+        )
+        active_rows: list[tuple[Invitation, Tenant, User]] = []
+        expired_any = False
+        for inv, tenant, inviter in rows:
+            if inv.expires_at <= now:
+                inv.status = "expired"
+                expired_any = True
+            else:
+                active_rows.append((inv, tenant, inviter))
+        if expired_any:
             db.commit()
-            db.refresh(inv)
-        return inv, tenant
-    except HTTPException:
-        raise
+        return active_rows
     except SQLAlchemyError as exc:
         db.rollback()
-        logger.error("Database error validating invitation: %s", type(exc).__name__)
+        logger.error("Database error loading user invitations: %s", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while validating invitation.",
+            detail="Database unavailable while loading your invitations.",
         ) from exc
 
 
-def accept_invitation(
+def accept_my_invitation(
     db: Session,
     *,
-    raw_token: str,
+    invitation_id: UUID,
     current_user: User,
 ) -> tuple[Invitation, Tenant, Membership]:
-    cleaned_token = raw_token.strip()
-    if not cleaned_token:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invitation token is required.",
-        )
-
-    token_hash = _hash_token(cleaned_token)
     try:
         row = (
             db.query(Invitation, Tenant)
             .join(Tenant, Tenant.id == Invitation.tenant_id)
-            .filter(Invitation.token_hash == token_hash)
+            .filter(Invitation.id == invitation_id)
             .with_for_update()
             .first()
         )
         if row is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Invitation not found or invalid.",
+                detail="Invitation not found.",
             )
 
         inv, tenant = row
-        now = datetime.now(timezone.utc)
+        if current_user.email.strip().lower() != inv.invited_email.strip().lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This invitation belongs to a different account.",
+            )
 
+        if tenant.status != "active":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This organization is no longer active.",
+            )
+
+        now = datetime.now(timezone.utc)
         if inv.status == "pending" and inv.expires_at <= now:
             inv.status = "expired"
             db.commit()
@@ -279,10 +290,10 @@ def accept_invitation(
                 detail="This invitation has expired.",
             )
 
-        if inv.status == "revoked":
+        if inv.status in {"revoked", "rejected"}:
             raise HTTPException(
                 status_code=status.HTTP_410_GONE,
-                detail="This invitation has been revoked.",
+                detail=f"This invitation has been {inv.status}.",
             )
 
         if inv.status == "accepted":
@@ -295,12 +306,6 @@ def accept_invitation(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Invitation cannot be accepted (status: {inv.status}).",
-            )
-
-        if current_user.email.strip().lower() != inv.invited_email.strip().lower():
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="This invitation was issued for a different email address.",
             )
 
         existing_membership = (
@@ -371,4 +376,73 @@ def accept_invitation(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database unavailable while accepting invitation.",
+        ) from exc
+
+
+def reject_my_invitation(
+    db: Session,
+    *,
+    invitation_id: UUID,
+    current_user: User,
+) -> Invitation:
+    try:
+        row = (
+            db.query(Invitation, Tenant)
+            .join(Tenant, Tenant.id == Invitation.tenant_id)
+            .filter(Invitation.id == invitation_id)
+            .with_for_update()
+            .first()
+        )
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Invitation not found.",
+            )
+
+        inv, tenant = row
+        if current_user.email.strip().lower() != inv.invited_email.strip().lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This invitation belongs to a different account.",
+            )
+
+        now = datetime.now(timezone.utc)
+        if inv.status == "pending" and inv.expires_at <= now:
+            inv.status = "expired"
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="This invitation has expired.",
+            )
+
+        if inv.status != "pending":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Invitation is already {inv.status}.",
+            )
+
+        inv.status = "rejected"
+        inv.rejected_at = now
+
+        record_audit_event(
+            db,
+            tenant_id=tenant.id,
+            actor_user_id=current_user.id,
+            action="invitation.rejected",
+            entity_type="invitation",
+            entity_id=str(inv.id),
+            details={"organization_id": tenant.organization_id},
+        )
+        db.commit()
+        db.refresh(inv)
+        return inv
+    except HTTPException:
+        db.rollback()
+        raise
+    except SQLAlchemyError as exc:
+        db.rollback()
+        logger.error("Database error rejecting invitation: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable while rejecting invitation.",
         ) from exc
