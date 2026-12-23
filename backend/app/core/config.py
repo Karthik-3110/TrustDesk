@@ -54,10 +54,10 @@ class Settings:
             "SENTINEL_MODEL_VERSION", "sentinel_english_v1"
         )
         self.sentinel_threshold: float = float(
-            os.getenv("SENTINEL_THRESHOLD", "0.50")
+            os.getenv("SENTINEL_THRESHOLD", "0.60")
         )
         self.sentinel_review_threshold: float = float(
-            os.getenv("SENTINEL_REVIEW_THRESHOLD", "0.45")
+            os.getenv("SENTINEL_REVIEW_THRESHOLD", "0.50")
         )
         self.max_upload_bytes: int = int(
             os.getenv("MAX_UPLOAD_BYTES", str(15 * 1024 * 1024))
