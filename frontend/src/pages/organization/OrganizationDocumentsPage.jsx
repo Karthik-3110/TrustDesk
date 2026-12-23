@@ -284,8 +284,23 @@ export function OrganizationDocumentsPage() {
                 <ScanBadge doc={selectedDoc} />
               </div>
 
-              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-sm text-slate-200">
-                {selectedDoc.screening_summary}
+              <div
+                className={`rounded-xl border p-4 text-sm ${
+                  selectedDoc.risk_level === 'HIGH'
+                    ? 'border-red-500/30 bg-red-500/10 text-red-200'
+                    : selectedDoc.risk_level === 'REVIEW'
+                      ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+                      : 'border-slate-800 bg-slate-950/60 text-slate-200'
+                }`}
+              >
+                <p>{selectedDoc.screening_summary}</p>
+                {selectedDoc.risk_level === 'REVIEW' && (
+                  <p className="mt-1.5 text-xs text-amber-300/90">
+                    Held for manual review. Documents in REVIEW are not treated
+                    as safe and are excluded from automated knowledge-base or
+                    AI/RAG use.
+                  </p>
+                )}
               </div>
 
               <dl className="grid gap-4 sm:grid-cols-3 text-sm">
@@ -333,7 +348,13 @@ export function OrganizationDocumentsPage() {
                         <span className="text-slate-300">
                           Page {chunk.page ?? '—'} · Chunk #{chunk.chunk_index}
                         </span>
-                        <span className="font-mono text-red-300">
+                        <span
+                          className={`font-mono ${
+                            chunk.risk_level === 'HIGH'
+                              ? 'text-red-300'
+                              : 'text-amber-300'
+                          }`}
+                        >
                           {chunk.risk_level} (
                           {(chunk.suspicious_probability * 100).toFixed(1)}%)
                         </span>
