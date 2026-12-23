@@ -13,6 +13,6 @@ services:
       - key: SENTINEL_MODEL_VERSION
         value: sentinel_english_v1
       - key: SENTINEL_THRESHOLD
-        value: "0.50"
+        value: "0.60"
       - key: SENTINEL_REVIEW_THRESHOLD
-        value: "0.40"
+        value: "0.50"
