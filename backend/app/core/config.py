@@ -59,6 +59,39 @@ class Settings:
         self.sentinel_review_threshold: float = float(
             os.getenv("SENTINEL_REVIEW_THRESHOLD", "0.50")
         )
+
+        # Sentinel V2 (DistilBERT) configuration
+        self.sentinel_active_version: str = (
+            os.getenv("SENTINEL_ACTIVE_VERSION", "v2").strip().lower()
+        )
+        raw_v2_dir = os.getenv("SENTINEL_V2_MODEL_DIR")
+        if raw_v2_dir and raw_v2_dir.strip():
+            v2_candidate = Path(raw_v2_dir.strip())
+            self.sentinel_v2_model_dir: Path = (
+                v2_candidate
+                if v2_candidate.is_absolute()
+                else (BACKEND_DIR / v2_candidate).resolve()
+            )
+        else:
+            self.sentinel_v2_model_dir = (
+                PROJECT_ROOT / "ml" / "sentinel_v2_improved_distilbert"
+            ).resolve()
+
+        self.sentinel_v2_model_version: str = os.getenv(
+            "SENTINEL_V2_MODEL_VERSION", "sentinel_distilbert_v2_1"
+        )
+        self.sentinel_v2_max_length: int = int(
+            os.getenv("SENTINEL_V2_MAX_LENGTH", "256")
+        )
+        self.sentinel_v2_threshold: float = float(
+            os.getenv("SENTINEL_V2_THRESHOLD", str(self.sentinel_threshold))
+        )
+        self.sentinel_v2_review_threshold: float = float(
+            os.getenv(
+                "SENTINEL_V2_REVIEW_THRESHOLD",
+                str(self.sentinel_review_threshold),
+            )
+        )
         self.max_upload_bytes: int = int(
             os.getenv("MAX_UPLOAD_BYTES", str(15 * 1024 * 1024))
         )

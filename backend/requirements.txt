@@ -13,3 +13,6 @@ pymupdf
 python-docx
 pillow
 rapidocr-onnxruntime
+torch
+transformers
+safetensors

@@ -275,7 +275,10 @@ def chunk_extracted_pages(
     chunk_size: int = 800,
     overlap: int = 100,
 ) -> list[dict]:
-    """Split extracted pages into manageable overlapping chunks for Sentinel."""
+    """
+    Split extracted pages into overlapping, sentence/word-aware chunks for Sentinel.
+    Preserves page references, avoids splitting words mid-token, and skips empty chunks.
+    """
     chunks: list[dict] = []
     chunk_index = 0
 
@@ -297,9 +300,27 @@ def chunk_extracted_pages(
             continue
 
         start = 0
-        step = max(1, chunk_size - overlap)
-        while start < len(text):
-            segment = text[start : start + chunk_size].strip()
+        min_advance = max(1, chunk_size - overlap)
+        text_len = len(text)
+
+        while start < text_len:
+            raw_end = min(start + chunk_size, text_len)
+            end = raw_end
+
+            # Prefer breaking cleanly at a sentence or word boundary when not at end of page.
+            if raw_end < text_len:
+                search_start = start + max(chunk_size // 2, min_advance // 2)
+                window = text[search_start:raw_end]
+                best_split = -1
+                for marker in (". ", "! ", "? ", "\n", " "):
+                    pos = window.rfind(marker)
+                    if pos != -1:
+                        best_split = search_start + pos + (1 if marker != " " else 0)
+                        break
+                if best_split > start:
+                    end = best_split
+
+            segment = text[start:end].strip()
             if segment:
                 chunks.append(
                     {
@@ -309,8 +330,16 @@ def chunk_extracted_pages(
                     }
                 )
                 chunk_index += 1
-            if start + chunk_size >= len(text):
+
+            if end >= text_len:
                 break
-            start += step
+
+            next_start = max(start + 1, end - overlap)
+            # Snap next_start forward to a word boundary to avoid starting mid-word.
+            if next_start < text_len and not text[next_start].isspace():
+                space_pos = text.find(" ", next_start, min(text_len, next_start + 40))
+                if space_pos != -1 and space_pos < end:
+                    next_start = space_pos + 1
+            start = next_start
 
     return chunks
