@@ -146,9 +146,9 @@ def list_organization_invitations(
         if changed:
             db.commit()
         return invitations
-    except SQLAlchemyError as exc:
+    except SQLAlchemyError:
         db.rollback()
-        logger.error("Database error listing invitations: %s", type(exc).__name__)
+        logger.exception("Database error listing invitations")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database unavailable while loading invitations.",
@@ -239,9 +239,9 @@ def list_my_pending_invitations(
         if expired_any:
             db.commit()
         return active_rows
-    except SQLAlchemyError as exc:
+    except SQLAlchemyError:
         db.rollback()
-        logger.error("Database error loading user invitations: %s", type(exc).__name__)
+        logger.exception("Database error loading user invitations")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database unavailable while loading your invitations.",

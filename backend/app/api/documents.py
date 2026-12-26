@@ -1,29 +1,31 @@
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, UploadFile, status
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from app.core.tenant import OrganizationAccess, require_organization_membership
+from app.core.tenant import (
+    OrganizationAccess,
+    require_organization_membership,
+    require_organization_publisher,
+)
 from app.db.database import get_db
-from app.db.models import Document
-from app.services import document_service
+from app.db.models import Document, DocumentCategory, DocumentVersion
+from app.services import document_service, publishing_service
+from app.services.storage_service import resolve_storage_path
 
 router = APIRouter(
     prefix="/api/organizations/{organization_id}/documents",
     tags=["documents"],
 )
 
-
-class SuspiciousChunkRef(BaseModel):
-    chunk_index: int
-    page: int | None = None
-    char_count: int
-    predicted_label: str
-    safe_probability: float
-    suspicious_probability: float
-    risk_level: str
+profile_router = APIRouter(
+    prefix="/api/organizations/{organization_id}/public-profile",
+    tags=["organization-public-profile"],
+)
 
 
 class DocumentScanResponse(BaseModel):
@@ -48,6 +50,89 @@ class DocumentScanResponse(BaseModel):
     suspicious_chunks: list[dict[str, Any]]
     created_at: datetime
     scanned_at: datetime | None
+    # Publication workflow fields
+    publication_status: str = "draft"
+    visibility: str = "internal"
+    allow_public_download: bool = False
+    public_title: str | None = None
+    public_description: str | None = None
+    category_id: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    published_by_user_id: str | None = None
+    published_at: datetime | None = None
+    unpublished_at: datetime | None = None
+    current_version_id: str | None = None
+    updated_at: datetime | None = None
+
+
+class CategoryResponse(BaseModel):
+    id: str
+    name: str
+    description: str | None
+    is_default: bool
+    is_active: bool
+
+
+class CategoryCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=80)
+    description: str | None = None
+
+
+class PublishDocumentRequest(BaseModel):
+    public_title: str = Field(..., min_length=2, max_length=255)
+    public_description: str = Field(..., min_length=5)
+    category_id: UUID | None = None
+    tags: list[str] = Field(default_factory=list)
+    allow_public_download: bool = False
+    access_mode: str = Field(default="anonymous")  # anonymous | authenticated
+
+
+class MetadataUpdateRequest(BaseModel):
+    public_title: str | None = None
+    public_description: str | None = None
+    category_id: UUID | None = None
+    tags: list[str] | None = None
+    allow_public_download: bool | None = None
+    access_mode: str | None = None
+
+
+class DocumentVersionResponse(BaseModel):
+    id: str
+    document_id: str
+    version_number: int
+    filename: str
+    content_type: str | None
+    file_size_bytes: int
+    checksum_sha256: str
+    change_notes: str | None
+    extraction_status: str
+    page_count: int
+    chunk_count: int
+    scan_status: str
+    risk_level: str
+    safe_probability: float | None
+    suspicious_probability: float | None
+    model_version: str
+    screening_summary: str
+    suspicious_chunks: list[dict[str, Any]]
+    uploaded_by_user_id: str
+    uploaded_at: datetime
+    approved_by_user_id: str | None
+    approved_at: datetime | None
+    published_at: datetime | None
+    is_current_published: bool
+
+
+class PublicProfileUpdateRequest(BaseModel):
+    description: str | None = None
+    industry: str | None = None
+    website: str | None = None
+    logo_url: str | None = None
+    public_contact_email: str | None = None
+    public_contact_enabled: bool | None = None
+    public_discoverable: bool | None = None
+    allow_anonymous_reading: bool | None = None
+    slug: str | None = None
 
 
 def _to_document_response(doc: Document) -> DocumentScanResponse:
@@ -71,9 +156,96 @@ def _to_document_response(doc: Document) -> DocumentScanResponse:
         suspicious_chunks=doc.suspicious_chunks or [],
         created_at=doc.created_at,
         scanned_at=doc.scanned_at,
+        publication_status=getattr(doc, "publication_status", "draft"),
+        visibility=getattr(doc, "visibility", "internal"),
+        allow_public_download=bool(getattr(doc, "allow_public_download", False)),
+        public_title=getattr(doc, "public_title", None),
+        public_description=getattr(doc, "public_description", None),
+        category_id=str(doc.category_id) if getattr(doc, "category_id", None) else None,
+        tags=list(getattr(doc, "tags", None) or []),
+        published_by_user_id=getattr(doc, "published_by_user_id", None),
+        published_at=getattr(doc, "published_at", None),
+        unpublished_at=getattr(doc, "unpublished_at", None),
+        current_version_id=(
+            str(doc.current_version_id) if getattr(doc, "current_version_id", None) else None
+        ),
+        updated_at=getattr(doc, "updated_at", None),
     )
 
 
+def _to_category_response(cat: DocumentCategory) -> CategoryResponse:
+    return CategoryResponse(
+        id=str(cat.id),
+        name=cat.name,
+        description=cat.description,
+        is_default=cat.is_default,
+        is_active=cat.is_active,
+    )
+
+
+def _to_version_response(ver: DocumentVersion) -> DocumentVersionResponse:
+    return DocumentVersionResponse(
+        id=str(ver.id),
+        document_id=ver.document_id,
+        version_number=ver.version_number,
+        filename=ver.filename,
+        content_type=ver.content_type,
+        file_size_bytes=ver.file_size_bytes,
+        checksum_sha256=ver.checksum_sha256,
+        change_notes=ver.change_notes,
+        extraction_status=ver.extraction_status,
+        page_count=ver.page_count,
+        chunk_count=ver.chunk_count,
+        scan_status=ver.scan_status,
+        risk_level=ver.risk_level,
+        safe_probability=ver.safe_probability,
+        suspicious_probability=ver.suspicious_probability,
+        model_version=ver.model_version,
+        screening_summary=ver.screening_summary,
+        suspicious_chunks=ver.suspicious_chunks or [],
+        uploaded_by_user_id=ver.uploaded_by_user_id,
+        uploaded_at=ver.uploaded_at,
+        approved_by_user_id=ver.approved_by_user_id,
+        approved_at=ver.approved_at,
+        published_at=ver.published_at,
+        is_current_published=ver.is_current_published,
+    )
+
+
+# ------------------------------------------------------------------
+# Categories (must precede /{document_id} route)
+# ------------------------------------------------------------------
+@router.get("/categories", response_model=list[CategoryResponse])
+def list_categories(
+    access: OrganizationAccess = Depends(require_organization_membership),
+    db: Session = Depends(get_db),
+) -> list[CategoryResponse]:
+    cats = publishing_service.ensure_default_categories(db, tenant_id=access.tenant.id)
+    return [_to_category_response(c) for c in cats if c.is_active]
+
+
+@router.post(
+    "/categories",
+    response_model=CategoryResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_category(
+    payload: CategoryCreateRequest,
+    access: OrganizationAccess = Depends(require_organization_publisher),
+    db: Session = Depends(get_db),
+) -> CategoryResponse:
+    cat = publishing_service.create_category(
+        db,
+        access=access,
+        name=payload.name,
+        description=payload.description,
+    )
+    return _to_category_response(cat)
+
+
+# ------------------------------------------------------------------
+# Upload & listing
+# ------------------------------------------------------------------
 @router.post(
     "/upload",
     response_model=DocumentScanResponse,
@@ -81,11 +253,32 @@ def _to_document_response(doc: Document) -> DocumentScanResponse:
 )
 async def upload_and_scan_document(
     file: UploadFile = File(...),
+    intended_visibility: str = Form(default="internal"),
+    public_title: str | None = Form(default=None),
+    public_description: str | None = Form(default=None),
+    category_id: UUID | None = Form(default=None),
+    tags: str | None = Form(default=None),
+    allow_public_download: bool = Form(default=False),
+    require_visitor_login: bool = Form(default=False),
     access: OrganizationAccess = Depends(require_organization_membership),
     db: Session = Depends(get_db),
 ) -> DocumentScanResponse:
+    parsed_tags = (
+        [t.strip() for t in tags.split(",") if t.strip()]
+        if tags
+        else []
+    )
     doc = await document_service.process_document_upload(
-        db, access=access, upload=file
+        db,
+        access=access,
+        upload=file,
+        intended_visibility=intended_visibility,
+        public_title=public_title,
+        public_description=public_description,
+        category_id=category_id,
+        tags=parsed_tags,
+        allow_public_download=allow_public_download,
+        require_visitor_login=require_visitor_login,
     )
     return _to_document_response(doc)
 
@@ -109,3 +302,216 @@ def get_organization_document(
         db, tenant_id=access.tenant.id, document_id=document_id
     )
     return _to_document_response(doc)
+
+
+@router.get("/{document_id}/preview")
+def preview_organization_document(
+    document_id: str,
+    access: OrganizationAccess = Depends(require_organization_membership),
+    db: Session = Depends(get_db),
+):
+    doc = document_service.get_tenant_document(
+        db, tenant_id=access.tenant.id, document_id=document_id
+    )
+    path = resolve_storage_path(doc.storage_key)
+    if path is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Stored document file is unavailable.",
+        )
+    return FileResponse(
+        path=str(path),
+        media_type=doc.content_type or "application/octet-stream",
+        filename=doc.filename,
+        headers={"Content-Disposition": f'inline; filename="{doc.filename}"'},
+    )
+
+
+# ------------------------------------------------------------------
+# Publishing Workflow (owner/admin only)
+# ------------------------------------------------------------------
+@router.post("/{document_id}/publish", response_model=DocumentScanResponse)
+def publish_organization_document(
+    document_id: str,
+    payload: PublishDocumentRequest,
+    access: OrganizationAccess = Depends(require_organization_publisher),
+    db: Session = Depends(get_db),
+) -> DocumentScanResponse:
+    doc = publishing_service.publish_document(
+        db,
+        access=access,
+        document_id=document_id,
+        public_title=payload.public_title,
+        public_description=payload.public_description,
+        category_id=payload.category_id,
+        tags=payload.tags,
+        allow_public_download=payload.allow_public_download,
+        access_mode=payload.access_mode,
+    )
+    return _to_document_response(doc)
+
+
+@router.post("/{document_id}/internal", response_model=DocumentScanResponse)
+def mark_organization_document_internal(
+    document_id: str,
+    access: OrganizationAccess = Depends(require_organization_publisher),
+    db: Session = Depends(get_db),
+) -> DocumentScanResponse:
+    doc = publishing_service.mark_document_internal(
+        db, access=access, document_id=document_id
+    )
+    return _to_document_response(doc)
+
+
+@router.post("/{document_id}/unpublish", response_model=DocumentScanResponse)
+def unpublish_organization_document(
+    document_id: str,
+    access: OrganizationAccess = Depends(require_organization_publisher),
+    db: Session = Depends(get_db),
+) -> DocumentScanResponse:
+    doc = publishing_service.unpublish_document(
+        db, access=access, document_id=document_id
+    )
+    return _to_document_response(doc)
+
+
+@router.patch("/{document_id}/metadata", response_model=DocumentScanResponse)
+def update_organization_document_metadata(
+    document_id: str,
+    payload: MetadataUpdateRequest,
+    access: OrganizationAccess = Depends(require_organization_publisher),
+    db: Session = Depends(get_db),
+) -> DocumentScanResponse:
+    doc = publishing_service.update_document_metadata(
+        db,
+        access=access,
+        document_id=document_id,
+        public_title=payload.public_title,
+        public_description=payload.public_description,
+        category_id=payload.category_id,
+        tags=payload.tags,
+        allow_public_download=payload.allow_public_download,
+        access_mode=payload.access_mode,
+    )
+    return _to_document_response(doc)
+
+
+@router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_organization_document(
+    document_id: str,
+    access: OrganizationAccess = Depends(require_organization_publisher),
+    db: Session = Depends(get_db),
+) -> None:
+    publishing_service.delete_document(db, access=access, document_id=document_id)
+
+
+# ------------------------------------------------------------------
+# Versioning
+# ------------------------------------------------------------------
+@router.get("/{document_id}/versions", response_model=list[DocumentVersionResponse])
+def list_organization_document_versions(
+    document_id: str,
+    access: OrganizationAccess = Depends(require_organization_membership),
+    db: Session = Depends(get_db),
+) -> list[DocumentVersionResponse]:
+    versions = publishing_service.list_document_versions(
+        db, access=access, document_id=document_id
+    )
+    return [_to_version_response(v) for v in versions]
+
+
+@router.post(
+    "/{document_id}/versions",
+    response_model=DocumentVersionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_organization_document_version(
+    document_id: str,
+    file: UploadFile = File(...),
+    change_notes: str | None = Form(default=None),
+    access: OrganizationAccess = Depends(require_organization_membership),
+    db: Session = Depends(get_db),
+) -> DocumentVersionResponse:
+    ver = await publishing_service.upload_new_version(
+        db,
+        access=access,
+        document_id=document_id,
+        upload=file,
+        change_notes=change_notes,
+    )
+    return _to_version_response(ver)
+
+
+@router.post(
+    "/{document_id}/versions/{version_id}/approve",
+    response_model=DocumentScanResponse,
+)
+def approve_organization_document_version(
+    document_id: str,
+    version_id: UUID,
+    access: OrganizationAccess = Depends(require_organization_publisher),
+    db: Session = Depends(get_db),
+) -> DocumentScanResponse:
+    doc = publishing_service.approve_document_version(
+        db, access=access, document_id=document_id, version_id=version_id
+    )
+    return _to_document_response(doc)
+
+
+# ------------------------------------------------------------------
+# Organization Public Profile Settings
+# ------------------------------------------------------------------
+@profile_router.get("")
+def get_org_public_profile_settings(
+    access: OrganizationAccess = Depends(require_organization_membership),
+):
+    t = access.tenant
+    return {
+        "organization_id": t.organization_id,
+        "name": t.name,
+        "slug": t.slug,
+        "description": t.description,
+        "organization_type": t.organization_type,
+        "industry": t.industry or t.organization_type,
+        "website": t.website,
+        "logo_url": t.logo_url,
+        "public_contact_email": t.public_contact_email,
+        "public_contact_enabled": t.public_contact_enabled,
+        "public_discoverable": t.public_discoverable,
+        "allow_anonymous_reading": t.allow_anonymous_reading,
+    }
+
+
+@profile_router.patch("")
+def update_org_public_profile_settings(
+    payload: PublicProfileUpdateRequest,
+    access: OrganizationAccess = Depends(require_organization_publisher),
+    db: Session = Depends(get_db),
+):
+    t = publishing_service.update_public_profile(
+        db,
+        access=access,
+        description=payload.description,
+        industry=payload.industry,
+        website=payload.website,
+        logo_url=payload.logo_url,
+        public_contact_email=payload.public_contact_email,
+        public_contact_enabled=payload.public_contact_enabled,
+        public_discoverable=payload.public_discoverable,
+        allow_anonymous_reading=payload.allow_anonymous_reading,
+        slug=payload.slug,
+    )
+    return {
+        "organization_id": t.organization_id,
+        "name": t.name,
+        "slug": t.slug,
+        "description": t.description,
+        "organization_type": t.organization_type,
+        "industry": t.industry or t.organization_type,
+        "website": t.website,
+        "logo_url": t.logo_url,
+        "public_contact_email": t.public_contact_email,
+        "public_contact_enabled": t.public_contact_enabled,
+        "public_discoverable": t.public_discoverable,
+        "allow_anonymous_reading": t.allow_anonymous_reading,
+    }

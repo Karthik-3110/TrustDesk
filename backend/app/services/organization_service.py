@@ -119,9 +119,9 @@ def create_organization(
             status_code=status.HTTP_409_CONFLICT,
             detail="Organization could not be created due to a conflict.",
         ) from exc
-    except SQLAlchemyError as exc:
+    except SQLAlchemyError:
         db.rollback()
-        logger.error("Database error creating organization: %s", type(exc).__name__)
+        logger.exception("Database error creating organization")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database unavailable while creating organization.",
@@ -162,8 +162,8 @@ def list_user_organizations(
             (tenant, membership, count_map.get(tenant.id, 1))
             for tenant, membership in rows
         ]
-    except SQLAlchemyError as exc:
-        logger.error("Database error listing organizations: %s", type(exc).__name__)
+    except SQLAlchemyError:
+        logger.exception("Database error listing organizations")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database unavailable while loading organizations.",
@@ -481,8 +481,8 @@ def admin_list_all_organizations(
         )
         count_map = {tid: int(cnt) for tid, cnt in counts}
         return [(t, count_map.get(t.id, 0)) for t in tenants]
-    except SQLAlchemyError as exc:
-        logger.error("Database error listing all organizations: %s", type(exc).__name__)
+    except SQLAlchemyError:
+        logger.exception("Database error listing all organizations")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database unavailable while loading organizations.",
