@@ -27,6 +27,10 @@ dist-ssr/
 .vscode/
 .idea/
 
-# ML raw datasets
+# ML raw datasets & large model weights (>100 MB GitHub limit)
 ml/datasets/**/*.csv
 ml/datasets/**/*.parquet
+*.safetensors
+
+# Runtime uploaded document storage
+backend/storage/
