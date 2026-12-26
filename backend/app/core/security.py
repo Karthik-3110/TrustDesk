@@ -146,6 +146,34 @@ def get_current_user(
     return user
 
 
+def get_optional_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User | None:
+    """
+    Resolve an optional Bearer token for public endpoints that behave differently
+    for anonymous visitors vs authenticated outsiders. Invalid tokens are treated
+    conservatively as anonymous rather than trusting unverified claims.
+    """
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        return None
+    token = credentials.credentials.strip()
+    if not token:
+        return None
+    try:
+        decoded = verify_firebase_id_token(token)
+        uid = decoded.get("uid") or decoded.get("sub")
+        email_verified = bool(decoded.get("email_verified", False))
+        if not uid or not email_verified:
+            return None
+        user = db.query(User).filter(User.firebase_uid == str(uid)).first()
+        if user is None or not user.is_active:
+            return None
+        return user
+    except Exception:
+        return None
+
+
 def is_user_platform_admin(db: Session, user: User) -> bool:
     """
     Determine whether the user is the designated Super Admin.

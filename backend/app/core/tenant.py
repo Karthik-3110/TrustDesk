@@ -110,3 +110,15 @@ def require_organization_owner(
             detail="Only organization owners can perform this action.",
         )
     return access
+
+
+def require_organization_publisher(
+    access: OrganizationAccess = Depends(require_organization_membership),
+) -> OrganizationAccess:
+    """Restrict publishing/profile/category management to owners and admins."""
+    if access.membership.role not in {"owner", "admin"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only organization owners or admins can perform this action.",
+        )
+    return access

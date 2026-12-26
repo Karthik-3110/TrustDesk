@@ -199,6 +199,42 @@ class Tenant(Base):
         nullable=False
     )
 
+    public_discoverable: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=text("true"),
+        nullable=False
+    )
+
+    allow_anonymous_reading: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=text("true"),
+        nullable=False
+    )
+
+    logo_url: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True
+    )
+
+    industry: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True
+    )
+
+    public_contact_email: Mapped[str | None] = mapped_column(
+        String(320),
+        nullable=True
+    )
+
+    public_contact_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -542,12 +578,20 @@ class Document(Base):
             name="ck_document_extraction_status"
         ),
         CheckConstraint(
-            "scan_status IN ('safe', 'suspicious', 'requires_review', 'failed')",
+            "scan_status IN ('pending', 'processing', 'safe', 'suspicious', 'requires_review', 'failed')",
             name="ck_document_scan_status"
         ),
         CheckConstraint(
             "risk_level IN ('LOW', 'HIGH', 'REVIEW')",
             name="ck_document_risk_level"
+        ),
+        CheckConstraint(
+            "publication_status IN ('draft', 'awaiting_publication', 'published', 'unpublished', 'internal')",
+            name="ck_document_publication_status"
+        ),
+        CheckConstraint(
+            "visibility IN ('internal', 'public_authenticated', 'public_anonymous')",
+            name="ck_document_visibility"
         ),
     )
 
@@ -652,4 +696,379 @@ class Document(Base):
     scanned_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True
+    )
+
+    publication_status: Mapped[str] = mapped_column(
+        String(30),
+        default="draft",
+        server_default="draft",
+        nullable=False
+    )
+
+    visibility: Mapped[str] = mapped_column(
+        String(30),
+        default="internal",
+        server_default="internal",
+        nullable=False
+    )
+
+    allow_public_download: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False
+    )
+
+    public_title: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True
+    )
+
+    public_description: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    category_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("document_categories.id", ondelete="SET NULL"),
+        nullable=True
+    )
+
+    tags: Mapped[list[str]] = mapped_column(
+        JSONB,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+        nullable=False
+    )
+
+    published_by_user_id: Mapped[str | None] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True
+    )
+
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    unpublished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    current_version_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        nullable=True
+    )
+
+    storage_key: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False
+    )
+
+
+# ==========================================
+# 9. DOCUMENT CATEGORIES
+# ==========================================
+
+class DocumentCategory(Base):
+
+    __tablename__ = "document_categories"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "name",
+            name="uq_document_category_tenant_name"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+
+    name: Mapped[str] = mapped_column(
+        String(80),
+        nullable=False
+    )
+
+    description: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    is_default: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=text("true"),
+        nullable=False
+    )
+
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+
+# ==========================================
+# 10. DOCUMENT VERSIONS
+# ==========================================
+
+class DocumentVersion(Base):
+
+    __tablename__ = "document_versions"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "document_id",
+            "version_number",
+            name="uq_document_version_number"
+        ),
+        CheckConstraint(
+            "extraction_status IN ('completed', 'empty', 'failed', 'password_protected')",
+            name="ck_doc_version_extraction_status"
+        ),
+        CheckConstraint(
+            "scan_status IN ('pending', 'processing', 'safe', 'suspicious', 'requires_review', 'failed')",
+            name="ck_doc_version_scan_status"
+        ),
+        CheckConstraint(
+            "risk_level IN ('LOW', 'HIGH', 'REVIEW')",
+            name="ck_doc_version_risk_level"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    document_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+
+    version_number: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False
+    )
+
+    filename: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False
+    )
+
+    content_type: Mapped[str | None] = mapped_column(
+        String(150),
+        nullable=True
+    )
+
+    file_size_bytes: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False
+    )
+
+    checksum_sha256: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False
+    )
+
+    storage_key: Mapped[str | None] = mapped_column(
+        String(500),
+        nullable=True
+    )
+
+    change_notes: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True
+    )
+
+    extraction_status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False
+    )
+
+    page_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    chunk_count: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    scan_status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False
+    )
+
+    risk_level: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False
+    )
+
+    safe_probability: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True
+    )
+
+    suspicious_probability: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True
+    )
+
+    model_version: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False
+    )
+
+    screening_summary: Mapped[str] = mapped_column(
+        Text,
+        nullable=False
+    )
+
+    suspicious_chunks: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+        nullable=False
+    )
+
+    uploaded_by_user_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+    approved_by_user_id: Mapped[str | None] = mapped_column(
+        String(20),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True
+    )
+
+    approved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    is_current_published: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False
+    )
+
+
+# ==========================================
+# 11. DOCUMENT CHUNKS (FOR STRICTLY SCOPED PUBLIC SEARCH & AI Q&A)
+# ==========================================
+
+class DocumentChunk(Base):
+
+    __tablename__ = "document_chunks"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "version_id",
+            "chunk_index",
+            name="uq_document_chunk_version_index"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4
+    )
+
+    document_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    version_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("document_versions.id", ondelete="CASCADE"),
+        nullable=False
+    )
+
+    tenant_id: Mapped[str] = mapped_column(
+        String(20),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+
+    chunk_index: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False
+    )
+
+    page_number: Mapped[int | None] = mapped_column(
+        Integer,
+        nullable=True
+    )
+
+    content: Mapped[str] = mapped_column(
+        Text,
+        nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
     )
