@@ -1,4 +1,4 @@
-import { Building2, ClipboardList, LogOut, ShieldCheck, UserCheck } from 'lucide-react'
+import { Building2, ClipboardList, Globe, LogOut, ShieldCheck, UserCheck } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../hooks/useAuth'
 import { useOrganization } from '../../hooks/useOrganization'
@@ -20,6 +20,13 @@ export function Navbar() {
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
         <BrandLogo />
         <nav className="flex items-center gap-3">
+          <Link
+            to="/explore"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-300 hover:border-blue-500/40 hover:text-white transition-colors"
+          >
+            <Globe className="h-3.5 w-3.5 text-blue-400" />
+            <span>Explore</span>
+          </Link>
           {isAuthenticated ? (
             <>
               <Link

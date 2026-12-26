@@ -2,6 +2,9 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { ProtectedRoute } from '../components/auth/ProtectedRoute'
 import { MainLayout } from '../components/layout/MainLayout'
 import { LandingPage } from '../pages/public/LandingPage'
+import { ExploreOrganizationsPage } from '../pages/public/ExploreOrganizationsPage'
+import { PublicOrganizationPage } from '../pages/public/PublicOrganizationPage'
+import { PublicDocumentReaderPage } from '../pages/public/PublicDocumentReaderPage'
 import { Login } from '../pages/auth/Login'
 import { Register } from '../pages/auth/Register'
 import { ForgotPassword } from '../pages/auth/ForgotPassword'
@@ -20,6 +23,15 @@ export function AppRoutes() {
     <MainLayout>
       <Routes>
         <Route path="/" element={<LandingPage />} />
+        <Route path="/explore" element={<ExploreOrganizationsPage />} />
+        <Route
+          path="/explore/organizations/:slug"
+          element={<PublicOrganizationPage />}
+        />
+        <Route
+          path="/explore/documents/:documentId"
+          element={<PublicDocumentReaderPage />}
+        />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />
