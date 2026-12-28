@@ -1,3 +1,4 @@
+from app.core.tenant import permitted
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -70,6 +71,7 @@ class DocumentScanResponse(BaseModel):
     unpublished_at: datetime | None = None
     current_version_id: str | None = None
     updated_at: datetime | None = None
+    publication_block_reason: str | None = None
 
 
 class CategoryResponse(BaseModel):
@@ -142,7 +144,27 @@ class PublicProfileUpdateRequest(BaseModel):
     slug: str | None = None
 
 
-def _to_document_response(doc: Document, version_number=None) -> DocumentScanResponse:
+def _block_reason(doc: Document, tenant=None) -> str | None:
+    if (
+        doc.origin == "member"
+        and doc.intended_visibility == "public"
+        and doc.scan_status == "safe"
+        and doc.extraction_status == "completed"
+        and doc.publication_status != "published"
+        and not doc.archived
+    ):
+        if tenant is not None:
+            elig = publishing_service.portal_eligibility(tenant)
+            if not elig["eligible"]:
+                return elig["reasons"][0]["message"]
+        if not doc.public_title or not doc.public_description:
+            return "Add a public title and description before publishing."
+    return None
+
+
+def _to_document_response(
+    doc: Document, version_number=None, report=True, tenant=None
+) -> DocumentScanResponse:
     return DocumentScanResponse(
         document_id=doc.id,
         origin=doc.origin,
@@ -162,11 +184,11 @@ def _to_document_response(doc: Document, version_number=None) -> DocumentScanRes
         chunk_count=doc.chunk_count,
         scan_status=doc.scan_status,
         risk_level=doc.risk_level,
-        safe_probability=doc.safe_probability,
-        suspicious_probability=doc.suspicious_probability,
-        model_version=doc.model_version,
-        screening_summary=doc.screening_summary,
-        suspicious_chunks=doc.suspicious_chunks or [],
+        safe_probability=doc.safe_probability if report else None,
+        suspicious_probability=doc.suspicious_probability if report else None,
+        model_version=doc.model_version if report else "Restricted",
+        screening_summary=doc.screening_summary if report else "Restricted",
+        suspicious_chunks=(doc.suspicious_chunks or []) if report else [],
         created_at=doc.created_at,
         scanned_at=doc.scanned_at,
         publication_status=getattr(doc, "publication_status", "draft"),
@@ -183,6 +205,7 @@ def _to_document_response(doc: Document, version_number=None) -> DocumentScanRes
             str(doc.current_version_id) if getattr(doc, "current_version_id", None) else None
         ),
         updated_at=getattr(doc, "updated_at", None),
+        publication_block_reason=_block_reason(doc, tenant),
     )
 
 
@@ -244,7 +267,7 @@ def list_categories(
 )
 def create_category(
     payload: CategoryCreateRequest,
-    access: OrganizationAccess = Depends(require_organization_publisher),
+    access: OrganizationAccess = Depends(permitted("documents.update")),
     db: Session = Depends(get_db),
 ) -> CategoryResponse:
     cat = publishing_service.create_category(
@@ -274,7 +297,7 @@ def upload_and_scan_document(
     tags: str | None = Form(default=None),
     allow_public_download: bool = Form(default=False),
     require_visitor_login: bool = Form(default=False),
-    access: OrganizationAccess = Depends(require_organization_membership),
+    access: OrganizationAccess = Depends(permitted("documents.upload")),
     db: Session = Depends(get_db),
 ) -> DocumentScanResponse:
     parsed_tags = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
@@ -291,13 +314,13 @@ def upload_and_scan_document(
         allow_public_download=allow_public_download,
         require_visitor_login=require_visitor_login,
     )
-    return _to_document_response(doc)
+    return _to_document_response(doc, report=access.membership.role != "member", tenant=access.tenant)
 
 
 @router.get("", response_model=list[DocumentScanResponse])
 def list_organization_documents(
     response: Response,
-    section: str = Query("all", pattern="^(all|published|internal|external|review|archived)$"),
+    section: str = Query("all", pattern="^(all|published|internal|drafts|external|review|archived)$"),
     q: str = Query("", max_length=150),
     order: str = "newest",
     page: int = Query(1, ge=1),
@@ -307,7 +330,10 @@ def list_organization_documents(
 ) -> list[DocumentScanResponse]:
     docs = document_service.list_tenant_documents(db, access, section, q.strip(), order, page, page_size)
     response.headers["X-Has-More"] = str(len(docs) > page_size).lower()
-    return [_to_document_response(d, v) for d, v in docs[:page_size]]
+    return [
+        _to_document_response(d, v, access.membership.role != "member", tenant=access.tenant)
+        for d, v in docs[:page_size]
+    ]
 
 
 @router.get("/{document_id}", response_model=DocumentScanResponse)
@@ -317,7 +343,7 @@ def get_organization_document(
     db: Session = Depends(get_db),
 ) -> DocumentScanResponse:
     doc = document_service.get_tenant_document(db, access=access, document_id=document_id)
-    return _to_document_response(doc)
+    return _to_document_response(doc, report=access.membership.role != "member", tenant=access.tenant)
 
 
 @router.get("/{document_id}/preview")
@@ -391,7 +417,7 @@ def unpublish_organization_document(
 def update_organization_document_metadata(
     document_id: str,
     payload: MetadataUpdateRequest,
-    access: OrganizationAccess = Depends(require_organization_publisher),
+    access: OrganizationAccess = Depends(permitted("documents.update")),
     db: Session = Depends(get_db),
 ) -> DocumentScanResponse:
     doc = publishing_service.update_document_metadata(
@@ -412,7 +438,7 @@ def update_organization_document_metadata(
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_organization_document(
     document_id: str,
-    access: OrganizationAccess = Depends(require_organization_publisher),
+    access: OrganizationAccess = Depends(permitted("documents.delete")),
     db: Session = Depends(get_db),
 ) -> None:
     publishing_service.delete_document(db, access=access, document_id=document_id)
@@ -424,7 +450,7 @@ def delete_organization_document(
 @router.get("/{document_id}/versions", response_model=list[DocumentVersionResponse])
 def list_organization_document_versions(
     document_id: str,
-    access: OrganizationAccess = Depends(require_organization_membership),
+    access: OrganizationAccess = Depends(permitted("sentinel.read")),
     db: Session = Depends(get_db),
 ) -> list[DocumentVersionResponse]:
     versions = publishing_service.list_document_versions(db, access=access, document_id=document_id)
@@ -441,7 +467,7 @@ def upload_organization_document_version(
     file: UploadFile = File(...),
     request_id: UUID | None = Form(None),
     change_notes: str | None = Form(default=None),
-    access: OrganizationAccess = Depends(require_organization_membership),
+    access: OrganizationAccess = Depends(permitted("documents.update")),
     db: Session = Depends(get_db),
 ) -> DocumentVersionResponse:
     ver = document_service.process_document_upload(
@@ -474,11 +500,8 @@ def approve_organization_document_version(
 # ------------------------------------------------------------------
 # Organization Public Profile Settings
 # ------------------------------------------------------------------
-@profile_router.get("")
-def get_org_public_profile_settings(
-    access: OrganizationAccess = Depends(require_organization_membership),
-):
-    t = access.tenant
+def _serialize_public_profile(t) -> dict[str, Any]:
+    elig = publishing_service.portal_eligibility(t)
     return {
         "organization_id": t.organization_id,
         "name": t.name,
@@ -489,16 +512,28 @@ def get_org_public_profile_settings(
         "website": t.website,
         "logo_url": t.logo_url,
         "public_contact_email": t.public_contact_email,
-        "public_contact_enabled": t.public_contact_enabled,
-        "public_discoverable": t.public_discoverable,
-        "allow_anonymous_reading": t.allow_anonymous_reading,
+        "public_contact_enabled": bool(t.public_contact_enabled),
+        "public_discoverable": bool(t.public_discoverable and t.public_portal_enabled),
+        "public_portal_enabled": bool(t.public_portal_enabled),
+        "allow_anonymous_reading": bool(t.allow_anonymous_reading),
+        "verification": t.verification,
+        "status": t.status,
+        "portal_eligible": elig["eligible"],
+        "portal_blockers": elig["reasons"],
     }
+
+
+@profile_router.get("")
+def get_org_public_profile_settings(
+    access: OrganizationAccess = Depends(permitted("organization.update")),
+):
+    return _serialize_public_profile(access.tenant)
 
 
 @profile_router.patch("")
 def update_org_public_profile_settings(
     payload: PublicProfileUpdateRequest,
-    access: OrganizationAccess = Depends(require_organization_publisher),
+    access: OrganizationAccess = Depends(permitted("organization.update")),
     db: Session = Depends(get_db),
 ):
     t = publishing_service.update_public_profile(
@@ -514,27 +549,14 @@ def update_org_public_profile_settings(
         allow_anonymous_reading=payload.allow_anonymous_reading,
         slug=payload.slug,
     )
-    return {
-        "organization_id": t.organization_id,
-        "name": t.name,
-        "slug": t.slug,
-        "description": t.description,
-        "organization_type": t.organization_type,
-        "industry": t.industry or t.organization_type,
-        "website": t.website,
-        "logo_url": t.logo_url,
-        "public_contact_email": t.public_contact_email,
-        "public_contact_enabled": t.public_contact_enabled,
-        "public_discoverable": t.public_discoverable,
-        "allow_anonymous_reading": t.allow_anonymous_reading,
-    }
+    return _serialize_public_profile(t)
 
 
 @router.post("/{document_id}/archive")
 def archive(
     document_id: str,
     archived: bool = True,
-    access: OrganizationAccess = Depends(require_organization_publisher),
+    access: OrganizationAccess = Depends(permitted("documents.delete")),
     db: Session = Depends(get_db),
 ):
     doc = (
