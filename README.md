@@ -56,21 +56,34 @@ npm.cmd run dev -- --host 127.0.0.1
 
 Open http://127.0.0.1:5173. Request an organization under Organization requests or accept an invitation. The workspace switcher lists active memberships. Owners and admins control public settings. Reviewers can also see and process external submissions. Regular members can upload internal files. An internal file needs an explicit publishing action to become public.
 
-## Administrator provisioning
+## Independent Super Admin setup & emergency recovery
 
-Use a trusted setup shell with Firebase Admin credentials for the intended project, `APP_ENV=development` and no existing `TRUSTDESK_SUPERADMIN_FIREBASE_UID`. This command creates a real Firebase account and must run only for an authorized setup.
+TrustDesk uses a completely independent, singleton Super Admin stored in `platform_admins` (`id = 1`) with an Argon2id password hash and server-side revocable HttpOnly cookie sessions (`platform_admin_sessions`). It is NOT linked to the regular `users` table or Firebase Authentication.
+
+### First-time setup
+
+1. Add a strong, unique one-time setup key to `backend/.env`:
+   ```env
+   SUPERADMIN_SETUP_KEY=<your-one-time-setup-key>
+   ADMIN_SESSION_SECONDS=3600
+   ADMIN_IDLE_SECONDS=900
+   ```
+   Never commit a real setup key to Git.
+2. Start the backend and frontend, then manually visit `/superadmin`.
+3. Enter the one-time setup key and choose a strong passphrase (minimum 16 characters).
+4. Click **Initialize Super Admin**. Once initialized, setup is permanently disabled and `/superadmin` displays only the password unlock modal.
+5. After initialization, you may remove or blank out `SUPERADMIN_SETUP_KEY` from the environment.
+
+### Emergency password reset (server-side CLI only)
+
+There is no change-password, forgot-password, or password reset API/UI for Super Admin. To reset the password with authorized shell access to the backend environment:
 
 ```powershell
 Set-Location backend
-.venv/Scripts/python -m scripts.provision_admin
+.venv\Scripts\python.exe scripts\reset_superadmin_password.py
 ```
 
-Enter a new dedicated email and a unique password of at least 16 characters at the hidden prompts. It refuses existing emails and refuses to run with a configured UID. Store the resulting UID as the backend-only `TRUSTDESK_SUPERADMIN_FIREBASE_UID`. Never put the password, service-account JSON or private keys in a web build. In production the configured UID is mandatory. The legacy platform-admin table fallback is retained for local installations without that setting.
-
-1. Sign in at `/super-admin/login`, send verification from the sign-in screen and verify the mailbox. Sign in again.
-2. For [Firebase authenticator support](https://firebase.google.com/docs/auth/web/totp-mfa), enable Identity Platform and TOTP on the project. Enroll through Profile, keep the setup key private and sign in again with the current code. Enforce `REQUIRE_ADMIN_MFA=true` once configured. Enrollment and ordinary profile access stay available before the admin checks pass.
-3. Visit `/super-admin/dashboard`. The API checks verified identity, active user, designated administrator, optional second factor and the production authentication age on protected operations. The default admin session limit is 3600 seconds. On expiry sign out and reauthenticate. To rotate a password use Forgot password and complete Firebase's email flow. For compromise, [revoke Firebase sessions](https://firebase.google.com/docs/auth/admin/manage-sessions) and replace the configured UID when appropriate. Production verification checks revocation.
-4. Admins can approve or reject requests, manage membership and suspension, inspect summaries and activity, and pause new applications. The platform role alone does not authorize private document reads.
+The script reads the new password securely via `getpass`, validates the password policy (minimum 16 characters), replaces the Argon2id hash on the singleton record, immediately revokes **all** active Super Admin sessions, and records a `superadmin.password_reset` audit event.
 
 ## Isolated regression testing
 
