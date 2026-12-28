@@ -1,10 +1,4 @@
-import {
-  createContext,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from 'react'
+import { createContext, useCallback, useEffect, useMemo, useState } from 'react'
 import { useAuth } from '../hooks/useAuth'
 import {
   acceptMyInvitationApi,
@@ -16,8 +10,6 @@ import {
   fetchOrganizations,
   updateOrganizationApi,
 } from '../services/api/organizations'
-
-const ACTIVE_ORG_STORAGE_KEY = 'trustdesk_active_org_id'
 
 export const OrganizationContext = createContext({
   organizations: [],
@@ -35,14 +27,21 @@ export const OrganizationContext = createContext({
 })
 
 export function OrganizationProvider({ children }) {
-  const { isAuthenticated } = useAuth()
+  const { user } = useAuth()
+  return <WorkspaceState key={user?.id || 'visitor'}>{children}</WorkspaceState>
+}
+
+function WorkspaceState({ children }) {
+  const { isAuthenticated, user } = useAuth()
+  const ACTIVE_ORG_STORAGE_KEY = 'trustdesk_org_' + (user?.id || 'visitor')
   const [organizations, setOrganizations] = useState([])
   const [pendingInvitations, setPendingInvitations] = useState([])
   const [activeOrgId, setActiveOrgId] = useState(() =>
-    sessionStorage.getItem(ACTIVE_ORG_STORAGE_KEY)
+    sessionStorage.getItem(ACTIVE_ORG_STORAGE_KEY),
   )
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(isAuthenticated)
   const [error, setError] = useState(null)
+  const [invitationError, setInvitationError] = useState(null)
 
   const refreshInvitations = useCallback(async () => {
     if (!isAuthenticated) {
@@ -50,10 +49,12 @@ export function OrganizationProvider({ children }) {
       return []
     }
     try {
+      setInvitationError(null)
       const list = await fetchMyInvitations()
       setPendingInvitations(list)
       return list
-    } catch {
+    } catch (err) {
+      setInvitationError(err.message)
       return []
     }
   }, [isAuthenticated])
@@ -69,12 +70,11 @@ export function OrganizationProvider({ children }) {
     setLoading(true)
     setError(null)
     try {
-      const [list, invList] = await Promise.all([
+      const [list] = await Promise.all([
         fetchOrganizations(),
-        fetchMyInvitations().catch(() => []),
+        refreshInvitations(),
       ])
       setOrganizations(list)
-      setPendingInvitations(invList)
       setActiveOrgId((prevId) => {
         const match = list.find((org) => org.organization_id === prevId)
         const nextId = match
@@ -94,11 +94,12 @@ export function OrganizationProvider({ children }) {
     } finally {
       setLoading(false)
     }
-  }, [isAuthenticated])
+  }, [isAuthenticated, refreshInvitations, ACTIVE_ORG_STORAGE_KEY])
 
   useEffect(() => {
     if (isAuthenticated) {
-      refreshOrganizations()
+      const timer = setTimeout(refreshOrganizations, 0)
+      return () => clearTimeout(timer)
     } else {
       setOrganizations([])
       setPendingInvitations([])
@@ -111,35 +112,38 @@ export function OrganizationProvider({ children }) {
   const selectOrganization = useCallback(
     (organizationId) => {
       const exists = organizations.some(
-        (org) => org.organization_id === organizationId
+        (org) => org.organization_id === organizationId,
       )
       if (!exists) return
       setActiveOrgId(organizationId)
       sessionStorage.setItem(ACTIVE_ORG_STORAGE_KEY, organizationId)
     },
-    [organizations]
+    [organizations],
   )
 
   const acceptInvitation = useCallback(
     async (invitationId) => {
       const result = await acceptMyInvitationApi(invitationId)
       setPendingInvitations((prev) =>
-        prev.filter((inv) => inv.id !== invitationId)
+        prev.filter((inv) => inv.id !== invitationId),
       )
       const list = await refreshOrganizations()
-      if (result?.organization_id && list.some((o) => o.organization_id === result.organization_id)) {
+      if (
+        result?.organization_id &&
+        list.some((o) => o.organization_id === result.organization_id)
+      ) {
         setActiveOrgId(result.organization_id)
         sessionStorage.setItem(ACTIVE_ORG_STORAGE_KEY, result.organization_id)
       }
       return result
     },
-    [refreshOrganizations]
+    [refreshOrganizations],
   )
 
   const rejectInvitation = useCallback(async (invitationId) => {
     const result = await rejectMyInvitationApi(invitationId)
     setPendingInvitations((prev) =>
-      prev.filter((inv) => inv.id !== invitationId)
+      prev.filter((inv) => inv.id !== invitationId),
     )
     return result
   }, [])
@@ -156,8 +160,8 @@ export function OrganizationProvider({ children }) {
     const updated = await updateOrganizationApi(organizationId, payload)
     setOrganizations((prev) =>
       prev.map((org) =>
-        org.organization_id === organizationId ? updated : org
-      )
+        org.organization_id === organizationId ? updated : org,
+      ),
     )
     return updated
   }, [])
@@ -165,7 +169,7 @@ export function OrganizationProvider({ children }) {
   const activeOrganization = useMemo(
     () =>
       organizations.find((org) => org.organization_id === activeOrgId) || null,
-    [organizations, activeOrgId]
+    [organizations, activeOrgId],
   )
 
   return (
@@ -174,6 +178,7 @@ export function OrganizationProvider({ children }) {
         organizations,
         activeOrganization,
         pendingInvitations,
+        invitationError,
         loading,
         error,
         selectOrganization,
