@@ -1,40 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import {
-  AlertCircle,
-  CheckCircle2,
-  ClipboardList,
-  Clock,
-  Plus,
-  XCircle,
-} from 'lucide-react'
+import { AlertCircle, ClipboardList, Plus } from 'lucide-react'
 import { Button } from '../../components/ui/Button'
 import { fetchMyOrganizationRequests } from '../../services/api/onboarding'
-
-function StatusBadge({ status }) {
-  if (status === 'approved') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-success">
-        <CheckCircle2 className="h-3 w-3" />
-        Approved
-      </span>
-    )
-  }
-  if (status === 'rejected') {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-md border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-xs font-medium text-danger">
-        <XCircle className="h-3 w-3" />
-        Rejected
-      </span>
-    )
-  }
-  return (
-    <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-warning">
-      <Clock className="h-3 w-3" />
-      Pending
-    </span>
-  )
-}
 
 export function MyRequestsPage() {
   const [requests, setRequests] = useState([])
@@ -123,7 +91,11 @@ export function MyRequestsPage() {
                     <h2 className="text-base font-semibold text-ink">
                       {req.organization_name}
                     </h2>
-                    <StatusBadge status={req.status} />
+                    <span className="text-brand capitalize">
+                      {req.stage === 'legacy'
+                        ? req.status
+                        : req.stage.replaceAll('_', ' ')}
+                    </span>
                     {req.approved_organization_id && (
                       <span className="rounded border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 font-mono text-xs text-brand">
                         {req.approved_organization_id}
