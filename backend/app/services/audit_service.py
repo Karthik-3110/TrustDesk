@@ -1,5 +1,5 @@
 from typing import Any
-from uuid import UUID
+
 
 from sqlalchemy.orm import Session
 
@@ -9,7 +9,7 @@ from app.db.models import AuditLog
 def record_audit_event(
     db: Session,
     *,
-    tenant_id: UUID | None,
+    tenant_id: str | None,
     actor_user_id: str | None,
     action: str,
     entity_type: str,
