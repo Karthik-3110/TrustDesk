@@ -7,7 +7,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.db.models import Membership, OrganizationRequest, Tenant, User
+from app.db.models import Membership, OrganizationRequest, Tenant, User, PlatformSettings
 from app.services.audit_service import record_audit_event
 from app.services.organization_service import _generate_unique_slug
 
@@ -29,6 +29,8 @@ def submit_organization_request(
     designation: str,
     purpose: str,
 ) -> OrganizationRequest:
+    if not db.get(PlatformSettings, 1).accept_requests:
+        raise HTTPException(409, "New organization requests are temporarily paused.")
     cleaned_name = organization_name.strip()
     cleaned_type = organization_type.strip()
     cleaned_official_email = official_email.strip().lower()
