@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.documents import _to_document_response
 from app.core.config import settings
 from app.core.security import get_current_user
-from app.core.tenant import OrganizationAccess, require_organization_membership
+from app.core.tenant import OrganizationAccess, permitted
 from app.db.database import get_db
 from app.db.models import Tenant, User, Document
 from app.services.audit_service import record_audit_event
@@ -77,11 +77,9 @@ def mine(
 def review(
     document_id: str,
     decision: Literal["reviewed", "declined"],
-    access: OrganizationAccess = Depends(require_organization_membership),
+    access: OrganizationAccess = Depends(permitted("documents.review")),
     db: Session = Depends(get_db),
 ):
-    if access.membership.role not in {"reviewer", "admin", "owner"}:
-        raise HTTPException(403, "Reviewer access required.")
     doc = (
         db.query(Document)
         .filter_by(id=document_id, tenant_id=access.tenant.id, origin="external", archived=False)
