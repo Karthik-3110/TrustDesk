@@ -16,25 +16,21 @@ logger = logging.getLogger("trustdesk.tenant")
 @dataclass(frozen=True)
 class OrganizationAccess:
     tenant: Tenant
-    membership: Membership
+    membership: Membership | None
     user: User
 
 
-def _apply_transaction_tenant_context(
+def apply_transaction_tenant_context(
     db: Session, *, tenant_id: str, organization_id: str, user_id: str
 ) -> None:
     """Set transaction-local PostgreSQL context variables for tenant isolation."""
     db.execute(
-        text("SELECT set_config('app.current_tenant_id', :tid, true)"),
-        {"tid": tenant_id},
-    )
-    db.execute(
-        text("SELECT set_config('app.current_organization_id', :oid, true)"),
-        {"oid": organization_id},
-    )
-    db.execute(
-        text("SELECT set_config('app.current_user_id', :uid, true)"),
-        {"uid": user_id},
+        text(
+            "SELECT set_config('app.current_tenant_id', :tid, true), "
+            "set_config('app.current_organization_id', :oid, true), "
+            "set_config('app.current_user_id', :uid, true)"
+        ),
+        {"tid": tenant_id, "oid": organization_id, "uid": user_id},
     )
 
 
@@ -84,14 +80,15 @@ def require_organization_membership(
 
     tenant, membership = row
     try:
-        _apply_transaction_tenant_context(
+        apply_transaction_tenant_context(
             db,
             tenant_id=tenant.id,
             organization_id=tenant.organization_id,
             user_id=current_user.id,
         )
-    except SQLAlchemyError:
-        logger.warning("Could not apply transaction-local tenant context.")
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(503, "Could not verify workspace access.") from exc
 
     return OrganizationAccess(
         tenant=tenant,
