@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -572,6 +573,11 @@ class Document(Base):
 
     __tablename__ = "documents"
 
+    origin: Mapped[str] = mapped_column(String(16), server_default="member")
+    intended_visibility: Mapped[str] = mapped_column(String(16), server_default="internal")
+    archived: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    review_status: Mapped[str | None] = mapped_column(String(16))
+
     __table_args__ = (
         CheckConstraint(
             "extraction_status IN ('completed', 'empty', 'failed', 'password_protected')",
@@ -849,6 +855,8 @@ class DocumentVersion(Base):
 
     __tablename__ = "document_versions"
 
+    request_id: Mapped[UUID | None] = mapped_column(Uuid())
+
     __table_args__ = (
         UniqueConstraint(
             "document_id",
@@ -1072,3 +1080,26 @@ class DocumentChunk(Base):
         server_default=func.now(),
         nullable=False
     )
+Index("ix_docs_workspace", Document.tenant_id, Document.archived, Document.created_at)
+Index("ix_docs_submitter", Document.uploaded_by_user_id, Document.origin)
+Index("ix_member_access", Membership.user_id, Membership.status)
+Index("ix_pending_email", func.lower(Invitation.invited_email), Invitation.status)
+Index("uq_upload_request", DocumentVersion.tenant_id, DocumentVersion.uploaded_by_user_id, DocumentVersion.request_id, unique=True)
+
+# Mirror the indexes created by the original Sentinel and public library migrations.
+for model, fields in (
+    (Document, ["tenant_id"]), (DocumentCategory, ["tenant_id"]),
+    (DocumentVersion, ["document_id", "tenant_id"]),
+    (DocumentChunk, ["document_id", "tenant_id", "version_id"]),
+):
+    for field in fields:
+        Index(f"ix_{model.__tablename__}_{field}", getattr(model, field))
+Index("ix_documents_public_search", Document.publication_status, Document.visibility, Document.scan_status)
+Index("ix_document_chunks_fts", func.to_tsvector(text("'english'"), DocumentChunk.content), postgresql_using="gin")
+
+
+class PlatformSettings(Base):
+    __tablename__ = "platform_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    accept_requests: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
