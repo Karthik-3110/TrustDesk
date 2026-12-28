@@ -11,12 +11,12 @@ from sqlalchemy.orm import Session
 
 from app.api.onboarding import OrganizationRequestResponse, serialize_org_request, serialize_requests
 from app.api.organizations import OrganizationMemberResponse
-from app.core.security import require_platform_admin
+from app.core.superadmin import require_superadmin
 from app.db.database import get_db
 from app.db.models import User, AuditLog, Document, Tenant, PlatformSettings, OrganizationRequest
 from app.services import onboarding_service, organization_service
 
-router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_platform_admin)])
+router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_superadmin)])
 
 
 class ApproveRequestBody(BaseModel):
@@ -64,7 +64,6 @@ class AdminUpdateMemberRoleRequest(BaseModel):
 )
 def admin_list_requests_endpoint(
     status: str | None = Query(default=None),
-    _: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> list[OrganizationRequestResponse]:
     rows = onboarding_service.admin_list_requests(db, status_filter=status)
@@ -77,7 +76,6 @@ def admin_list_requests_endpoint(
 )
 def admin_get_request_endpoint(
     request_id: UUID,
-    _: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> OrganizationRequestResponse:
     req = onboarding_service.admin_get_request(db, request_id=request_id)
@@ -91,13 +89,12 @@ def admin_get_request_endpoint(
 def admin_approve_request_endpoint(
     request_id: UUID,
     payload: ApproveRequestBody | None = None,
-    admin_user: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> OrganizationRequestResponse:
     req, _ = onboarding_service.admin_approve_request(
         db,
         request_id=request_id,
-        admin_user=admin_user,
+        admin_user=None,
         review_notes=payload.review_notes if payload else None,
     )
     return serialize_org_request(req, db)
@@ -110,13 +107,12 @@ def admin_approve_request_endpoint(
 def admin_reject_request_endpoint(
     request_id: UUID,
     payload: RejectRequestBody | None = None,
-    admin_user: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> OrganizationRequestResponse:
     req = onboarding_service.admin_reject_request(
         db,
         request_id=request_id,
-        admin_user=admin_user,
+        admin_user=None,
         review_notes=payload.review_notes if payload else None,
     )
     return serialize_org_request(req, db)
@@ -124,7 +120,6 @@ def admin_reject_request_endpoint(
 
 @router.get("/users", response_model=list[AdminUserSummary])
 def admin_list_users_endpoint(
-    _: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> list[AdminUserSummary]:
     users = organization_service.admin_list_registered_users(db)
@@ -141,7 +136,6 @@ def admin_list_users_endpoint(
 
 @router.get("/organizations", response_model=list[AdminOrganizationSummary])
 def admin_list_organizations_endpoint(
-    _: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> list[AdminOrganizationSummary]:
     rows = organization_service.admin_list_all_organizations(db)
@@ -169,7 +163,6 @@ def admin_list_organizations_endpoint(
 )
 def admin_get_organization_endpoint(
     organization_id: str,
-    _: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> AdminOrganizationSummary:
     t, count = organization_service.admin_get_organization_by_org_id(db, organization_id=organization_id)
@@ -194,7 +187,6 @@ def admin_get_organization_endpoint(
 )
 def admin_list_organization_members_endpoint(
     organization_id: str,
-    _: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> list[OrganizationMemberResponse]:
     t, _ = organization_service.admin_get_organization_by_org_id(db, organization_id=organization_id)
@@ -220,13 +212,12 @@ def admin_list_organization_members_endpoint(
 def admin_add_organization_member_endpoint(
     organization_id: str,
     payload: AdminAddMemberRequest,
-    admin_user: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> OrganizationMemberResponse:
     membership, user = organization_service.admin_add_organization_member(
         db,
         organization_id=organization_id,
-        admin_user=admin_user,
+        admin_user=None,
         target_user_id=payload.user_id,
         target_email=payload.email,
         role=payload.role,
@@ -249,13 +240,12 @@ def admin_update_member_role_endpoint(
     organization_id: str,
     user_id: str,
     payload: AdminUpdateMemberRoleRequest,
-    admin_user: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> OrganizationMemberResponse:
     membership, user = organization_service.admin_update_member_role(
         db,
         organization_id=organization_id,
-        admin_user=admin_user,
+        admin_user=None,
         target_user_id=user_id,
         new_role=payload.role,
     )
@@ -276,14 +266,13 @@ def admin_update_member_role_endpoint(
 def admin_remove_member_endpoint(
     organization_id: str,
     user_id: str,
-    admin_user: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> None:
     t, _ = organization_service.admin_get_organization_by_org_id(db, organization_id=organization_id)
     organization_service.remove_organization_member(
         db,
         tenant=t,
-        actor_user=admin_user,
+        actor_user=None,
         target_user_id=user_id,
     )
 
@@ -301,8 +290,8 @@ def overview(db: Session = Depends(get_db)):
         "limits": {
             "upload_mb": settings.max_upload_bytes / 1048576,
             "files": settings.max_upload_files,
-            "mfa_required": settings.require_admin_mfa,
             "session_seconds": settings.admin_session_seconds,
+            "idle_seconds": settings.admin_idle_seconds,
         },
     }
 
@@ -324,7 +313,13 @@ def activity(page: int = Query(1, ge=1), security: bool = False, db: Session = D
                     "organization.suspended",
                     "membership.removed",
                     "membership.role_changed",
-                    "admin.denied",
+                    "superadmin.initialized",
+                    "superadmin.login_succeeded",
+                    "superadmin.login_failed",
+                    "superadmin.logout",
+                    "superadmin.setup_failed",
+                    "superadmin.password_reset",
+                    "platform.settings_changed",
                 ]
             )
         )
@@ -338,7 +333,6 @@ def activity(page: int = Query(1, ge=1), security: bool = False, db: Session = D
 def change_status(
     organization_id: str,
     state: Literal["active", "suspended"],
-    actor: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ):
     tenant, _ = organization_service.admin_get_organization_by_org_id(
@@ -348,10 +342,11 @@ def change_status(
     record_audit_event(
         db,
         tenant_id=tenant.id,
-        actor_user_id=actor.id,
+        actor_user_id=None,
         action="organization." + state,
         entity_type="organization",
         entity_id=organization_id,
+        details={"actor": "superadmin"},
     )
     db.commit()
     return {"status": state}
@@ -359,18 +354,19 @@ def change_status(
 
 @router.patch("/settings")
 def update_settings(
-    accept_requests: bool, actor: User = Depends(require_platform_admin), db: Session = Depends(get_db)
+    accept_requests: bool,
+    db: Session = Depends(get_db),
 ):
     config = db.get(PlatformSettings, 1, with_for_update=True)
     config.accept_requests = accept_requests
     record_audit_event(
         db,
         tenant_id=None,
-        actor_user_id=actor.id,
+        actor_user_id=None,
         action="platform.settings_changed",
         entity_type="platform",
         entity_id="1",
-        details={"accept_requests": accept_requests},
+        details={"accept_requests": accept_requests, "actor": "superadmin"},
     )
     db.commit()
     return {"accept_requests": accept_requests}

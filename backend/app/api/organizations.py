@@ -4,7 +4,8 @@ from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user, require_platform_admin
+from app.core.security import get_current_user
+from app.core.superadmin import require_superadmin
 from app.core.tenant import (
     OrganizationAccess,
     require_organization_membership,
@@ -137,12 +138,25 @@ def _to_org_response(
 )
 def create_organization_endpoint(
     payload: OrganizationCreateRequest,
-    current_user: User = Depends(require_platform_admin),
+    _session=Depends(require_superadmin),
     db: Session = Depends(get_db),
 ) -> OrganizationResponse:
+    owner_email = (payload.official_email or "").strip().lower()
+    owner_user = (
+        db.query(User).filter(User.email == owner_email).first()
+        if owner_email
+        else None
+    )
+    if owner_user is None:
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Official email must match an existing registered user to assign as initial owner.",
+        )
     tenant, membership, member_count = organization_service.create_organization(
         db,
-        current_user=current_user,
+        current_user=owner_user,
         name=payload.name,
         description=payload.description,
         website=payload.website,

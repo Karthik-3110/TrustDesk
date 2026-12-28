@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.api.submissions import router as submissions_router
+from app.api.superadmin import router as superadmin_router
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.documents import profile_router as org_public_profile_router
@@ -51,11 +52,12 @@ app.add_middleware(
     allow_origins=settings.allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-SuperAdmin-Token"],
     expose_headers=["X-Has-More"],
 )
 
 app.include_router(submissions_router)
+app.include_router(superadmin_router)
 app.include_router(auth_router)
 app.include_router(organizations_router)
 app.include_router(onboarding_router)
@@ -82,7 +84,7 @@ def database_health(db: Session = Depends(get_db)):
     try:
         revision = db.scalar(text("SELECT version_num FROM alembic_version"))
         vector = db.scalar(text("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='vector')"))
-        if revision != "bac01588231a" or not vector:
+        if revision != "d7a3c9e1f402" or not vector:
             raise HTTPException(503, "Database setup is incomplete. Check migrations.")
         return {"status": "connected", "pgvector_enabled": True}
     except SQLAlchemyError as exc:
