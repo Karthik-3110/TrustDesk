@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user
-from app.core.tenant import OrganizationAccess, require_organization_owner
+from app.core.tenant import OrganizationAccess, permitted
 from app.db.database import get_db
 from app.db.models import User
 from app.services import invitation_service
@@ -69,7 +69,7 @@ class InvitationAcceptResponse(BaseModel):
 )
 def create_invitation_endpoint(
     payload: InvitationCreateRequest,
-    access: OrganizationAccess = Depends(require_organization_owner),
+    access: OrganizationAccess = Depends(permitted("members.invite")),
     db: Session = Depends(get_db),
 ) -> InvitationResponse:
     inv = invitation_service.create_invitation(
@@ -97,7 +97,7 @@ def create_invitation_endpoint(
     response_model=list[InvitationResponse],
 )
 def list_invitations_endpoint(
-    access: OrganizationAccess = Depends(require_organization_owner),
+    access: OrganizationAccess = Depends(permitted("members.invite")),
     db: Session = Depends(get_db),
 ) -> list[InvitationResponse]:
     rows = invitation_service.list_organization_invitations(
@@ -126,7 +126,7 @@ def list_invitations_endpoint(
 )
 def revoke_invitation_endpoint(
     invitation_id: UUID,
-    access: OrganizationAccess = Depends(require_organization_owner),
+    access: OrganizationAccess = Depends(permitted("members.invite")),
     db: Session = Depends(get_db),
 ) -> InvitationResponse:
     inv = invitation_service.revoke_invitation(
@@ -165,8 +165,8 @@ def list_my_invitations_endpoint(
             organization_name=tenant.name,
             invited_email=inv.invited_email,
             role=inv.role,
-            invited_by_name=inviter.full_name,
-            invited_by_email=inviter.email,
+            invited_by_name=inviter.full_name if inviter else "TrustDesk",
+            invited_by_email=inviter.email if inviter else "",
             status=inv.status,
             created_at=inv.created_at,
             expires_at=inv.expires_at,
