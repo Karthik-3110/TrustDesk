@@ -1,388 +1,287 @@
-import logging
-import tempfile
 from datetime import datetime, timezone
-from pathlib import Path
-from uuid import UUID
 
-from fastapi import HTTPException, UploadFile, status
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from fastapi import HTTPException
+from sqlalchemy import func, or_, text
 
-from app.core.config import settings
-from app.core.tenant import OrganizationAccess
-from app.db.models import Document, DocumentCategory, DocumentChunk, DocumentVersion
+from app.core.tenant import apply_transaction_tenant_context
+from app.db.models import Document, DocumentChunk, DocumentVersion, Membership, Tenant
 from app.services.audit_service import record_audit_event
-from app.services.extraction_service import (
-    chunk_extracted_pages,
-    extract_text_from_file,
-    is_supported_file,
-    sanitize_filename,
+from app.services.publishing_service import (
+    _normalize_tags,
+    _validate_category,
+    activate_version,
+    portal_open,
 )
-from app.services.sentinel_service import SentinelModelError, sentinel_service
-from app.services.sentinel_v2_service import (
-    SentinelV2ModelError,
-    sentinel_v2_service,
-)
-from app.services.storage_service import (
-    compute_sha256,
-    delete_storage_file,
-    save_document_bytes,
-)
-
-logger = logging.getLogger("trustdesk.documents")
+from app.services.screening_service import MIME, screen, validate_upload
+from app.services.storage_service import compute_sha256, delete_storage_file, save_document_bytes
 
 
-def _normalize_tags(tags: list[str] | None) -> list[str]:
-    if not tags:
-        return []
-    seen: set[str] = set()
-    cleaned: list[str] = []
-    for raw in tags:
-        tag = raw.strip().lower()[:40]
-        if tag and tag not in seen:
-            seen.add(tag)
-            cleaned.append(tag)
-        if len(cleaned) >= 15:
-            break
-    return cleaned
+def can_publish(access):
+    return access.membership is not None and access.membership.role in {"owner", "admin"}
 
 
-async def process_document_upload(
-    db: Session,
-    *,
-    access: OrganizationAccess,
-    upload: UploadFile,
-    intended_visibility: str = "internal",
-    public_title: str | None = None,
-    public_description: str | None = None,
-    category_id: UUID | None = None,
-    tags: list[str] | None = None,
-    allow_public_download: bool = False,
-    require_visitor_login: bool = False,
-) -> Document:
-    """
-    Validate, safely store privately, extract text, chunk, screen via Sentinel,
-    and automatically publish ONLY when ALL server-side conditions are met:
-    - Sentinel screening completed successfully and persisted scan_status == 'safe'
-    - intended_visibility == 'public'
-    - Organization is active, public_portal_enabled, and public_discoverable
-    """
-    cleaned_intended = (intended_visibility or "internal").strip().lower()
-    if cleaned_intended not in {"public", "internal"}:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Document visibility must be 'public' or 'internal'.",
-        )
+def visible_documents(db, access):
+    query = db.query(Document).filter(Document.tenant_id == access.tenant.id)
+    return (
+        query
+        if access.membership.role in {"reviewer", "admin", "owner"}
+        else query.filter(Document.origin == "member")
+    )
 
-    safe_name = sanitize_filename(upload.filename)
-    content_type = upload.content_type
 
-    if not is_supported_file(safe_name, content_type):
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail="Unsupported file format. Supported formats: PDF, DOCX, PNG, JPG, WEBP, BMP, TIFF.",
-        )
+def get_tenant_document(db, *, access, document_id):
+    doc = visible_documents(db, access).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(404, "Document not found.")
+    return doc
 
-    if category_id is not None:
-        cat = (
-            db.query(DocumentCategory)
-            .filter(
-                DocumentCategory.id == category_id,
-                DocumentCategory.tenant_id == access.tenant.id,
-                DocumentCategory.is_active.is_(True),
+
+def list_tenant_documents(db, access, section, q, order, page, size):
+    query = visible_documents(db, access).filter(Document.archived == (section == "archived"))
+    if section == "external":
+        query = query.filter(Document.origin == "external")
+    elif section == "review":
+        query = query.filter(Document.scan_status != "safe")
+    elif section == "internal":
+        query = query.filter(Document.origin == "member", Document.visibility == "internal")
+    elif section == "published":
+        query = query.filter(Document.publication_status == "published")
+    if q:
+        query = query.filter(
+            or_(
+                Document.filename.icontains(q, autoescape=True),
+                Document.public_title.icontains(q, autoescape=True),
+                Document.id.icontains(q, autoescape=True),
             )
+        )
+    sort = {
+        "oldest": Document.created_at,
+        "name": func.lower(func.coalesce(Document.public_title, Document.filename)),
+        "size": Document.file_size_bytes.desc(),
+    }.get(order, Document.created_at.desc())
+    return (
+        query.add_columns(DocumentVersion.version_number)
+        .outerjoin(DocumentVersion, Document.current_version_id == DocumentVersion.id)
+        .order_by(sort, Document.id)
+        .offset((page - 1) * size)
+        .limit(size + 1)
+        .all()
+    )
+
+
+def process_document_upload(
+    db,
+    *,
+    access,
+    upload,
+    intended_visibility="internal",
+    public_title=None,
+    public_description=None,
+    category_id=None,
+    tags=None,
+    allow_public_download=False,
+    require_visitor_login=False,
+    request_id=None,
+    document_id=None,
+    change_notes=None,
+):
+    external = access.membership is None
+    public = intended_visibility == "public"
+    if intended_visibility not in ("internal", "public"):
+        raise HTTPException(400, "Choose Internal or Public.")
+    if public and not can_publish(access):
+        raise HTTPException(403, "Only owners and admins can publish documents.")
+    title, description = (public_title or "").strip(), (public_description or "").strip()
+    if public and (not 2 <= len(title) <= 255 or not 5 <= len(description) <= 4000):
+        raise HTTPException(400, "Enter a public title and a description of at least five characters.")
+    tenant_id, user_id = access.tenant.id, access.user.id
+    if (
+        external
+        and db.query(Membership.id)
+        .filter_by(tenant_id=tenant_id, user_id=user_id, status="active")
+        .first()
+    ):
+        raise HTTPException(403, "Use your workspace to upload files.")
+    if document_id:
+        target = get_tenant_document(db, access=access, document_id=document_id)
+        if target.archived or target.origin != "member":
+            raise HTTPException(404, "Document not found.")
+        if target.publication_status == "published" and not can_publish(access):
+            raise HTTPException(403, "Only publishers can replace a published document.")
+    name, ext, data = validate_upload(upload)
+    checksum = compute_sha256(data)
+    # Release the database connection during CPU work. Revalidate access under
+    # row locks afterwards, including suspension or role changes during OCR.
+    db.rollback()
+    result, chunks = screen(data, ext, (user_id, request_id))
+    tenant = db.query(Tenant).filter_by(id=tenant_id, status="active").with_for_update(read=True).first()
+    if not tenant or not access.user.is_active:
+        raise HTTPException(403, "Workspace access has changed.")
+    member = (
+        db.query(Membership)
+        .filter_by(tenant_id=tenant_id, user_id=user_id, status="active")
+        .with_for_update(read=True)
+        .first()
+    )
+    if external:
+        if member or not portal_open(tenant):
+            raise HTTPException(403, "Submissions are unavailable for this account.")
+    elif not member or (public and member.role not in {"owner", "admin"}):
+        raise HTTPException(403, "Workspace access has changed.")
+    apply_transaction_tenant_context(
+        db, tenant_id=tenant_id, organization_id=tenant.organization_id, user_id=user_id
+    )
+    _validate_category(db, tenant_id=tenant_id, category_id=category_id)
+    retry_original = False
+    if request_id:
+        # Serialize even concurrent retries across application workers.
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": str(request_id)}
+        )
+        prior = (
+            db.query(DocumentVersion)
+            .filter_by(tenant_id=tenant_id, uploaded_by_user_id=user_id, request_id=request_id)
             .first()
         )
-        if cat is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Selected document category does not exist or is inactive.",
-            )
-
-    raw_bytes = await upload.read()
-    file_size = len(raw_bytes)
-    if file_size == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file is empty (0 bytes).",
-        )
-    if file_size > settings.max_upload_bytes:
-        max_mb = settings.max_upload_bytes // (1024 * 1024)
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File exceeds the maximum upload size of {max_mb} MB.",
-        )
-
-    # Save raw file privately with non-predictable key (never publicly exposed)
-    checksum_sha256 = compute_sha256(raw_bytes)
-    ext = Path(safe_name).suffix.lower()
-    storage_key = save_document_bytes(
-        tenant_id=access.tenant.id, extension=ext, data=raw_bytes
-    )
-
-    # Save strictly inside an ephemeral temp directory with sanitized filename
-    with tempfile.TemporaryDirectory(prefix="trustdesk_scan_") as tmp_dir:
-        tmp_path = Path(tmp_dir) / safe_name
-        tmp_path.write_bytes(raw_bytes)
-        extraction = extract_text_from_file(tmp_path)
+        if prior:
+            saved = db.get(Document, prior.document_id)
+            if (
+                prior.checksum_sha256 != checksum
+                or (saved.origin == "external") != external
+                or (document_id and document_id != saved.id)
+            ):
+                raise HTTPException(409, "This upload identifier has already been used.")
+            if prior.scan_status != "failed" and prior.extraction_status == "completed":
+                return prior if document_id else saved
+            # A failed attempt can be retried in place, retaining history.
+            prior.request_id = None
+            db.flush()
+            document_id, retry_original = saved.id, not document_id
 
     now = datetime.now(timezone.utc)
-    chunk_count = 0
-    chunks: list[dict] = []
-
-    use_v2 = settings.sentinel_active_version != "v1"
-    active_model_version = (
-        settings.sentinel_v2_model_version
-        if use_v2
-        else settings.sentinel_model_version
-    )
-
-    if extraction.extraction_status != "completed":
-        scan_status = "requires_review"
-        risk_level = "REVIEW"
-        safe_prob = None
-        suspicious_prob = None
-        model_version = active_model_version
-        screening_summary = (
-            extraction.error_detail
-            or "Document could not be extracted cleanly; manual review required."
-        )
-        suspicious_chunks: list[dict] = []
-    else:
-        chunks = chunk_extracted_pages(extraction.pages)
-        chunk_count = len(chunks)
-        try:
-            active_service = sentinel_v2_service if use_v2 else sentinel_service
-            agg = active_service.scan_chunks(chunks)
-            scan_status = agg["scan_status"]
-            risk_level = agg["risk_level"]
-            safe_prob = agg["safe_probability"]
-            suspicious_prob = agg["suspicious_probability"]
-            model_version = agg["model_version"]
-            screening_summary = agg["screening_summary"]
-            suspicious_chunks = agg["suspicious_chunks"]
-        except (SentinelV2ModelError, SentinelModelError) as exc:
-            logger.error("Sentinel screening unavailable: %s", exc)
-            scan_status = "failed"
-            risk_level = "REVIEW"
-            safe_prob = None
-            suspicious_prob = None
-            model_version = active_model_version
-            screening_summary = (
-                "Sentinel screening model is currently unavailable; manual review required."
+    doc = None
+    number = 1
+    if document_id:
+        doc = (
+            db.query(Document)
+            .filter_by(
+                tenant_id=tenant_id,
+                id=document_id,
+                archived=False,
+                origin="external" if external else "member",
             )
-            suspicious_chunks = []
+            .with_for_update()
+            .first()
+        )
+        if not doc or (external and doc.uploaded_by_user_id != user_id):
+            raise HTTPException(404, "Document not found.")
+        if doc.publication_status == "published" and (not can_publish(access) or retry_original):
+            raise HTTPException(403, "Only publishers can replace a published document.")
+        number = (
+            db.query(func.max(DocumentVersion.version_number)).filter_by(document_id=doc.id).scalar()
+            or 0
+        )
+        number += 1
+        if retry_original and doc.current_version_id != prior.id:
+            raise HTTPException(409, "This document has already been revised.")
 
-    org_can_publish = (
-        access.tenant.status == "active"
-        and bool(access.tenant.public_portal_enabled)
-        and bool(access.tenant.public_discoverable)
-    )
-    should_auto_publish = (
-        scan_status == "safe"
-        and cleaned_intended == "public"
-        and org_can_publish
-    )
-
-    cleaned_title = (public_title or "").strip()[:255] or Path(safe_name).stem[:255]
-    cleaned_desc = (public_description or "").strip() or None
-    cleaned_tags = _normalize_tags(tags)
-
-    if should_auto_publish:
-        pub_status = "published"
-        vis = "public_authenticated" if require_visitor_login else "public_anonymous"
-        dl_allowed = bool(allow_public_download)
-        pub_by = access.user.id
-        pub_at = now
-    elif scan_status == "safe" and cleaned_intended == "internal":
-        pub_status = "internal"
-        vis = "internal"
-        dl_allowed = False
-        pub_by = None
-        pub_at = None
-    else:
-        # Non-SAFE or org not publicly discoverable: NEVER publish.
-        pub_status = "draft"
-        vis = "internal"
-        dl_allowed = False
-        pub_by = None
-        pub_at = None
-
-    doc_record = Document(
-        tenant_id=access.tenant.id,
-        organization_id=access.tenant.organization_id,
-        uploaded_by_user_id=access.user.id,
-        filename=safe_name[:255],
-        content_type=content_type[:150] if content_type else None,
-        file_size_bytes=file_size,
-        extraction_status=extraction.extraction_status,
-        page_count=extraction.page_count,
-        chunk_count=chunk_count,
-        scan_status=scan_status,
-        risk_level=risk_level,
-        safe_probability=safe_prob,
-        suspicious_probability=suspicious_prob,
-        model_version=model_version,
-        screening_summary=screening_summary,
-        suspicious_chunks=suspicious_chunks,
-        scanned_at=now,
-        publication_status=pub_status,
-        visibility=vis,
-        allow_public_download=dl_allowed,
-        public_title=cleaned_title if cleaned_intended == "public" else None,
-        public_description=cleaned_desc if cleaned_intended == "public" else None,
-        category_id=category_id if cleaned_intended == "public" else None,
-        tags=cleaned_tags if cleaned_intended == "public" else [],
-        published_by_user_id=pub_by,
-        published_at=pub_at,
-        storage_key=storage_key,
-    )
-
+    key = save_document_bytes(tenant_id=tenant_id, extension=ext, data=data)
     try:
-        db.add(doc_record)
-        db.flush()
-
-        # Persist Version 1 record
+        values = dict(
+            **result,
+            tenant_id=tenant_id,
+            filename=name,
+            content_type=MIME[ext],
+            file_size_bytes=len(data),
+            storage_key=key,
+            uploaded_by_user_id=user_id,
+        )
+        if doc is None:
+            doc = Document(
+                **values,
+                organization_id=tenant.organization_id,
+                scanned_at=now,
+                origin="external" if external else "member",
+                review_status="received" if external else None,
+                intended_visibility=intended_visibility,
+                public_title=title or None,
+                public_description=description or None,
+                category_id=category_id,
+                tags=_normalize_tags(tags),
+                publication_status="draft",
+                visibility="internal",
+            )
+            db.add(doc)
+            db.flush()
         version = DocumentVersion(
-            document_id=doc_record.id,
-            tenant_id=access.tenant.id,
-            version_number=1,
-            filename=doc_record.filename,
-            content_type=doc_record.content_type,
-            file_size_bytes=file_size,
-            checksum_sha256=checksum_sha256,
-            storage_key=storage_key,
-            change_notes="Initial upload",
-            extraction_status=extraction.extraction_status,
-            page_count=extraction.page_count,
-            chunk_count=chunk_count,
-            scan_status=scan_status,
-            risk_level=risk_level,
-            safe_probability=safe_prob,
-            suspicious_probability=suspicious_prob,
-            model_version=model_version,
-            screening_summary=screening_summary,
-            suspicious_chunks=suspicious_chunks,
-            uploaded_by_user_id=access.user.id,
-            approved_by_user_id=pub_by,
-            approved_at=pub_at,
-            published_at=pub_at,
-            is_current_published=should_auto_publish,
+            **values,
+            document_id=doc.id,
+            version_number=number,
+            request_id=request_id,
+            checksum_sha256=checksum,
+            change_notes=change_notes or ("Initial upload" if number == 1 else None),
         )
         db.add(version)
         db.flush()
-        doc_record.current_version_id = version.id
-
-        # Store text chunks only for SAFE versions (strictly isolated on public reads via SQL JOINs).
-        if scan_status == "safe" and chunks:
-            for ch in chunks:
-                db.add(
+        db.refresh(version)
+        if version.scan_status == "safe" and version.extraction_status == "completed" and chunks:
+            if not external:
+                db.add_all(
                     DocumentChunk(
-                        document_id=doc_record.id,
+                        document_id=doc.id,
                         version_id=version.id,
-                        tenant_id=access.tenant.id,
-                        chunk_index=ch["chunk_index"],
-                        page_number=ch.get("page"),
-                        content=ch["text"],
+                        tenant_id=tenant_id,
+                        chunk_index=c["chunk_index"],
+                        page_number=c.get("page"),
+                        content=c["text"],
                     )
+                    for c in chunks
                 )
-
-        record_audit_event(
-            db,
-            tenant_id=access.tenant.id,
-            actor_user_id=access.user.id,
-            action="document.uploaded",
-            entity_type="document",
-            entity_id=doc_record.id,
-            details={
-                "organization_id": access.tenant.organization_id,
-                "filename": doc_record.filename,
-                "extraction_status": doc_record.extraction_status,
-                "intended_visibility": cleaned_intended,
-                "version_number": 1,
-            },
-        )
-        record_audit_event(
-            db,
-            tenant_id=access.tenant.id,
-            actor_user_id=access.user.id,
-            action="document.scanned",
-            entity_type="document",
-            entity_id=doc_record.id,
-            details={
-                "organization_id": access.tenant.organization_id,
-                "scan_status": doc_record.scan_status,
-                "risk_level": doc_record.risk_level,
-                "model_version": doc_record.model_version,
-                "publication_status": pub_status,
-            },
-        )
-        if should_auto_publish:
+            publish = (
+                can_publish(access)
+                and doc.origin == "member"
+                and doc.intended_visibility == "public"
+                and portal_open(tenant)
+                and (
+                    doc.publication_status == "published"
+                    or ((not document_id or retry_original) and public)
+                )
+                and bool(doc.public_title and doc.public_description)
+            )
+            if (
+                publish
+                or doc.publication_status != "published"
+                and (not document_id or retry_original or can_publish(access))
+            ):
+                activate_version(db, doc, version, user_id, publish)
+                if publish and (not document_id or retry_original):
+                    doc.visibility = (
+                        "public_authenticated" if require_visitor_login else "public_anonymous"
+                    )
+                    doc.allow_public_download = allow_public_download
+                elif not publish and doc.intended_visibility == "internal" and not external:
+                    doc.publication_status = "internal"
+        elif not document_id or retry_original:
+            activate_version(db, doc, version, user_id, False)
+        for action in ["version_uploaded" if document_id else "uploaded", "scanned"] + (
+            ["auto_published"] if version.is_current_published else []
+        ):
             record_audit_event(
                 db,
-                tenant_id=access.tenant.id,
-                actor_user_id=access.user.id,
-                action="document.auto_published",
+                tenant_id=tenant_id,
+                actor_user_id=user_id,
+                action="document." + action,
                 entity_type="document",
-                entity_id=doc_record.id,
+                entity_id=doc.id,
                 details={
-                    "organization_id": access.tenant.organization_id,
-                    "visibility": vis,
-                    "allow_public_download": dl_allowed,
-                    "version_number": 1,
+                    "version_number": number,
+                    "scan_status": version.scan_status,
+                    "model_version": version.model_version,
                 },
             )
         db.commit()
-        db.refresh(doc_record)
-        return doc_record
-    except SQLAlchemyError as exc:
+    except Exception:
         db.rollback()
-        delete_storage_file(storage_key)
-        logger.exception("Database error saving document scan")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while saving document screening result.",
-        ) from exc
-
-
-def list_tenant_documents(db: Session, *, tenant_id: str) -> list[Document]:
-    try:
-        return (
-            db.query(Document)
-            .filter(Document.tenant_id == tenant_id)
-            .order_by(Document.created_at.desc())
-            .all()
-        )
-    except SQLAlchemyError as exc:
-        logger.error("Database error listing documents: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while loading documents.",
-        ) from exc
-
-
-def get_tenant_document(
-    db: Session, *, tenant_id: str, document_id: str
-) -> Document:
-    try:
-        doc_record = (
-            db.query(Document)
-            .filter(
-                Document.id == document_id.strip(),
-                Document.tenant_id == tenant_id,
-            )
-            .first()
-        )
-    except SQLAlchemyError as exc:
-        logger.error("Database error loading document: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while loading document.",
-        ) from exc
-
-    if doc_record is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Document not found.",
-        )
-    return doc_record
+        delete_storage_file(key)
+        raise
+    return version if document_id and not retry_original else doc
