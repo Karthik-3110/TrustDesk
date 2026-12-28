@@ -108,7 +108,7 @@ def preview_public_document(
         path=str(path),
         media_type=mime,
         filename=filename,
-        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+        content_disposition_type="inline",
     )
 
 
@@ -125,7 +125,7 @@ def download_public_document(
         path=str(path),
         media_type=mime,
         filename=filename,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        content_disposition_type="attachment",
     )
 
 
