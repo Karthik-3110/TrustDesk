@@ -47,6 +47,8 @@ class SentinelService:
         """Load the joblib model pipeline once during application startup."""
         target_path = (model_path or settings.sentinel_model_path).resolve()
         with self._lock:
+            if self.is_loaded and self._model_path == target_path:
+                return
             self._model_path = target_path
             self._model = None
             self._load_error = None
