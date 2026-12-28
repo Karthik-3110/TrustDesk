@@ -90,9 +90,23 @@ def read_public_document(
     current_user: User | None = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
-    return public_library_service.get_public_document_reader_content(
+    result = public_library_service.get_public_document_reader_content(
         db, document_id=document_id, current_user=current_user
     )
+
+    if current_user:
+        from app.services.audit_service import record_audit_event
+
+        record_audit_event(
+            db,
+            tenant_id=None,
+            actor_user_id=current_user.id,
+            action="library.read",
+            entity_type="document",
+            entity_id=document_id,
+        )
+        db.commit()
+    return result
 
 
 @router.get("/documents/{document_id}/preview")
