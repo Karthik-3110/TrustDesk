@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Feedback, Modal } from '../../components/common/Controls'
 import { useResource } from '../../hooks/useResource'
 import { FilePreview } from './FilePreview'
@@ -62,6 +63,10 @@ export function DocumentDetails({
       allow_public_download: fields.allow_public_download,
       access_mode: fields.require_visitor_login ? 'authenticated' : 'anonymous',
     }
+    if (org.role === 'document_manager') {
+      delete payload.allow_public_download
+      delete payload.access_mode
+    }
     save(
       () =>
         mode === 'publish'
@@ -117,26 +122,49 @@ export function DocumentDetails({
               <p>
                 {external
                   ? 'Private submission · ' + doc.review_status
-                  : doc.visibility.replaceAll('_', ' ') +
-                    ' · ' +
-                    doc.publication_status}
+                  : doc.intended_visibility === 'public' &&
+                      doc.scan_status === 'safe' &&
+                      doc.publication_status !== 'published'
+                    ? 'Public upload — Publication blocked'
+                    : doc.visibility.replaceAll('_', ' ') +
+                      ' · ' +
+                      doc.publication_status}
               </p>
+              {doc.intended_visibility === 'public' &&
+                doc.scan_status === 'safe' &&
+                doc.publication_status !== 'published' &&
+                doc.publication_block_reason && (
+                  <div
+                    role="status"
+                    className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+                  >
+                    <p>{doc.publication_block_reason}</p>
+                    <Link
+                      to="/organization/settings"
+                      className="mt-1 inline-block font-medium underline"
+                    >
+                      Manage visibility
+                    </Link>
+                  </div>
+                )}
             </div>
-            <div className="panel stack">
-              <h2>Sentinel scan report</h2>
-              <span className={'status ' + doc.scan_status}>
-                {scanLabel(doc)}
-              </span>
-              <p>{doc.screening_summary}</p>
-              {doc.suspicious_chunks.map((c) => (
-                <blockquote key={c.chunk_index}>
-                  Page {c.page} · {c.text_excerpt}
-                </blockquote>
-              ))}
-              <small>
-                {doc.model_version} · {doc.chunk_count} fragments checked
-              </small>
-            </div>
+            {org.permissions.includes('sentinel.read') && (
+              <div className="panel stack">
+                <h2>Sentinel scan report</h2>
+                <span className={'status ' + doc.scan_status}>
+                  {scanLabel(doc)}
+                </span>
+                <p>{doc.screening_summary}</p>
+                {doc.suspicious_chunks.map((c) => (
+                  <blockquote key={c.chunk_index}>
+                    Page {c.page} · {c.text_excerpt}
+                  </blockquote>
+                ))}
+                <small>
+                  {doc.model_version} · {doc.chunk_count} fragments checked
+                </small>
+              </div>
+            )}
             {!doc.file_available && (
               <p>
                 Original unavailable.{' '}
@@ -175,14 +203,22 @@ export function DocumentDetails({
                   </>
                 ) : (
                   <>
-                    <button className="btn" onClick={() => setMode('versions')}>
-                      Versions
-                    </button>
-                    {manager && (
-                      <>
+                    {org.role !== 'member' && (
+                      <button
+                        className="btn"
+                        onClick={() => setMode('versions')}
+                      >
+                        Versions
+                      </button>
+                    )}
+                    {org.permissions.includes('documents.update') &&
+                      (manager || !published) && (
                         <button className="btn" onClick={() => setMode('edit')}>
                           Edit metadata
                         </button>
+                      )}
+                    {org.permissions.includes('documents.publish') && (
+                      <>
                         {published ? (
                           <button
                             className="btn"
@@ -263,21 +299,22 @@ export function DocumentDetails({
         )}
         {mode === 'versions' && (
           <>
-            {(!published || manager) && (
-              <form className="stack" onSubmit={upload}>
-                <label className="field">
-                  New version
-                  <input name="file" type="file" required accept={formats} />
-                </label>
-                <input
-                  name="notes"
-                  aria-label="Change notes"
-                  placeholder="Change notes"
-                  className="control"
-                />
-                <button className="btn primary">Upload new version</button>
-              </form>
-            )}
+            {org.permissions.includes('documents.upload') &&
+              (!published || manager) && (
+                <form className="stack" onSubmit={upload}>
+                  <label className="field">
+                    New version
+                    <input name="file" type="file" required accept={formats} />
+                  </label>
+                  <input
+                    name="notes"
+                    aria-label="Change notes"
+                    placeholder="Change notes"
+                    className="control"
+                  />
+                  <button className="btn primary">Upload new version</button>
+                </form>
+              )}
             <Feedback state={versions} />
             {versions.data?.map((v) => (
               <div className="panel stack" key={v.id}>
@@ -290,7 +327,7 @@ export function DocumentDetails({
                 </span>
                 <p>{v.change_notes}</p>
                 <small>{v.screening_summary}</small>
-                {manager &&
+                {org.permissions.includes('documents.publish') &&
                   v.scan_status === 'safe' &&
                   v.id !== doc.current_version_id && (
                     <button
