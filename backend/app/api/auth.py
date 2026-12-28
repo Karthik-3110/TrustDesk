@@ -10,7 +10,6 @@ from app.core.security import (
     FirebaseClaims,
     get_current_user,
     get_verified_firebase_claims,
-    is_user_platform_admin,
 )
 from app.db.database import get_db
 from app.db.models import User
@@ -29,7 +28,6 @@ class UserProfileResponse(BaseModel):
     email: str
     email_verified: bool
     is_active: bool
-    is_platform_admin: bool = False
     created_at: datetime
     profile_picture: str | None = None
     auth_provider: str | None = None
@@ -57,7 +55,6 @@ def _serialize_profile(
         email=user.email,
         email_verified=user.email_verified,
         is_active=user.is_active,
-        is_platform_admin=is_user_platform_admin(db, user),
         created_at=user.created_at,
         profile_picture=claims.picture,
         auth_provider=claims.auth_provider,

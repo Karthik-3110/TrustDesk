@@ -1,5 +1,4 @@
 import logging
-import time
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, status
@@ -8,15 +7,13 @@ from firebase_admin import auth as firebase_auth
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.firebase import (
     FirebaseConfigError,
     FirebaseServiceUnavailableError,
     verify_firebase_id_token,
 )
 from app.db.database import get_db
-from app.db.models import PlatformAdmin, User
-from app.services.audit_service import record_audit_event
+from app.db.models import User
 
 logger = logging.getLogger("trustdesk.security")
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -178,55 +175,3 @@ def get_optional_current_user(
         return user
     except Exception:
         return None
-
-
-def is_user_platform_admin(db: Session, user: User) -> bool:
-    """
-    Determine whether the user is the designated Super Admin.
-    When TRUSTDESK_SUPERADMIN_FIREBASE_UID is configured, only that exact
-    Firebase UID is granted Super Admin access.
-    """
-    if settings.superadmin_firebase_uid:
-        return user.firebase_uid == settings.superadmin_firebase_uid
-
-    try:
-        return (
-            db.query(PlatformAdmin.id)
-            .filter(PlatformAdmin.user_id == user.id)
-            .first()
-            is not None
-        )
-    except SQLAlchemyError as exc:
-        logger.error(
-            "Database unavailable checking platform admin status: %s",
-            type(exc).__name__,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while verifying platform administrator status.",
-        ) from exc
-
-
-def require_platform_admin(
-    claims: FirebaseClaims = Depends(get_verified_firebase_claims),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> User:
-    """Restrict access strictly to the designated Super Admin."""
-    if not is_user_platform_admin(db, current_user):
-        record_audit_event(db, tenant_id=None, actor_user_id=current_user.id, action="admin.denied",
-                           entity_type="user", entity_id=current_user.id)
-        db.commit()
-        logger.warning(
-            "Blocked unauthorized platform-admin access attempt by user=%s.",
-            current_user.id,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Platform administrator privileges are required.",
-        )
-    if settings.app_env == "production" and time.time() - claims.authenticated_at > settings.admin_session_seconds:
-        raise _unauthorized("Your administrator session expired. Sign in again.")
-    if settings.require_admin_mfa and not claims.second_factor:
-        raise HTTPException(403, "Enroll an authenticator in Profile and sign in again.")
-    return current_user
