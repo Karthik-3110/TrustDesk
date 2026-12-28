@@ -1,5 +1,6 @@
 """Per-worker admission control. Mirror body, timeout and rate limits at the TLS proxy."""
 
+import logging
 from collections import OrderedDict
 from threading import BoundedSemaphore
 from time import monotonic
@@ -8,6 +9,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.core.config import settings
+from app.db.errors import safe_traceback
 
 
 class RequestControls:
@@ -22,7 +24,7 @@ class RequestControls:
         request = Request(scope)
         path = scope["path"].rstrip("/")
         post = scope["method"] == "POST"
-        upload = post and path.endswith(("/upload", "/versions", "/submissions"))
+        upload = post and path.endswith(("/upload", "/versions", "/submissions", "/evidence"))
 
         async def reject(code, message):
             return await JSONResponse({"detail": message}, code, headers={"Cache-Control": "no-store"})(
@@ -31,8 +33,20 @@ class RequestControls:
 
         if settings.app_env == "production" and scope["scheme"] != "https":
             return await reject(400, "HTTPS required.")
-        if upload or path in ("/api/auth/session", "/api/auth/me", "/api/public/ask"):
-            key = (request.client.host if request.client else "", "upload" if upload else path)
+        if (
+            post
+            and path.endswith(("/issue", "/verify", "/reports"))
+            or upload
+            or path in ("/api/auth/session", "/api/auth/me", "/api/public/ask")
+        ):
+            key = (
+                request.client.host if request.client else "",
+                "upload"
+                if upload
+                else "challenge"
+                if path.endswith(("/issue", "/verify", "/reports"))
+                else path,
+            )
             now = monotonic()
             start, count = self.clients.get(key, (now, 0))
             if now - start >= 60:
@@ -53,8 +67,12 @@ class RequestControls:
             if not self.slots.acquire(blocking=False):
                 return await reject(429, "All upload slots are busy. Retry shortly.")
 
+        started = False
+
         async def secured(message):
+            nonlocal started
             if message["type"] == "http.response.start":
+                started = True
                 headers = message["headers"]
                 headers.extend(
                     [
@@ -70,6 +88,21 @@ class RequestControls:
 
         try:
             await self.app(scope, receive, secured)
+        except Exception as exc:
+            # FastAPI handles typed exceptions first. Avoid dumping arbitrary exception
+            # strings, SQL or request data to the ASGI server's error log.
+            if started:
+                raise
+            logging.getLogger("trustdesk.api").error(
+                "Unexpected error %s on %s %s\n%s",
+                type(exc).__name__,
+                request.method,
+                getattr(scope.get("route"), "path", "-"),
+                safe_traceback(exc) if settings.app_env == "development" else "",
+            )
+            await JSONResponse({"detail": "Unexpected server error."}, status_code=500)(
+                scope, receive, secured
+            )
         finally:
             if upload:
                 self.slots.release()
