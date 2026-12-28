@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -52,6 +52,19 @@ def _public_doc_filter(*, is_authenticated: bool):
 
     return and_(
         _public_org_filter(),
+        Document.origin == "member",
+        Document.intended_visibility == "public",
+        Document.archived.is_(False),
+        Document.extraction_status == "completed",
+        select(DocumentVersion.id).where(
+            DocumentVersion.id == Document.current_version_id,
+            DocumentVersion.tenant_id == Document.tenant_id,
+            DocumentVersion.document_id == Document.id,
+            DocumentVersion.storage_key == Document.storage_key,
+            DocumentVersion.is_current_published.is_(True),
+            DocumentVersion.scan_status == "safe",
+            DocumentVersion.extraction_status == "completed",
+        ).correlate(Document).exists(),
         Document.scan_status == "safe",
         Document.publication_status == "published",
         vis_condition,
@@ -93,18 +106,13 @@ def list_public_organizations(
     offset = max(page - 1, 0) * page_size
     orgs = base_q.order_by(Tenant.name.asc()).offset(offset).limit(page_size).all()
 
+    counts = dict(db.query(Document.tenant_id, func.count(Document.id))
+                  .join(Tenant, Tenant.id == Document.tenant_id)
+                  .filter(Document.tenant_id.in_([o.id for o in orgs]), _public_doc_filter(is_authenticated=is_auth))
+                  .group_by(Document.tenant_id).all()) if orgs else {}
     items = []
     for org in orgs:
-        doc_count = (
-            db.query(func.count(Document.id))
-            .join(Tenant, Tenant.id == Document.tenant_id)
-            .filter(
-                Document.tenant_id == org.id,
-                _public_doc_filter(is_authenticated=is_auth),
-            )
-            .scalar()
-            or 0
-        )
+        doc_count = counts.get(org.id, 0)
         items.append(
             {
                 "organization_id": org.organization_id,
@@ -259,6 +267,10 @@ def list_public_organization_documents(
                 Document.public_title.ilike(like),
                 Document.public_description.ilike(like),
                 Document.filename.ilike(like),
+                select(DocumentChunk.id).where(DocumentChunk.document_id == Document.id,
+                    DocumentChunk.tenant_id == Document.tenant_id,
+                    DocumentChunk.version_id == Document.current_version_id,
+                    DocumentChunk.content.ilike(like)).correlate(Document).exists(),
             )
         )
 
@@ -322,7 +334,7 @@ def get_public_document_file(
     doc, _, _, ver = get_public_document(
         db, document_id=document_id, current_user=current_user
     )
-    if for_download and not doc.allow_public_download:
+    if not doc.allow_public_download:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Downloading this document is disabled by the organization.",
@@ -354,6 +366,7 @@ def get_public_document_reader_content(
         chunks = (
             db.query(DocumentChunk)
             .filter(
+                DocumentChunk.tenant_id == doc.tenant_id,
                 DocumentChunk.document_id == doc.id,
                 DocumentChunk.version_id == ver.id,
             )
@@ -368,6 +381,7 @@ def get_public_document_reader_content(
                     "text": ch.content,
                 }
             )
+    info["file_available"] = bool(resolve_storage_path(doc.storage_key))
     info["sections"] = pages
     return info
 
@@ -449,6 +463,7 @@ def search_public_documents_and_orgs(
         .outerjoin(DocumentCategory, DocumentCategory.id == Document.category_id)
         .filter(
             _public_doc_filter(is_authenticated=is_auth),
+            Document.tenant_id == DocumentChunk.tenant_id,
             Document.current_version_id == DocumentChunk.version_id,
             DocumentVersion.is_current_published.is_(True),
             DocumentVersion.scan_status == "safe",
@@ -517,6 +532,7 @@ def answer_public_question(
         .join(Tenant, Tenant.id == Document.tenant_id)
         .filter(
             _public_doc_filter(is_authenticated=is_auth),
+            Document.tenant_id == DocumentChunk.tenant_id,
             Document.current_version_id == DocumentChunk.version_id,
             DocumentVersion.is_current_published.is_(True),
             DocumentVersion.scan_status == "safe",
