@@ -24,7 +24,7 @@ export function OrganizationPage() {
     activeOrganization,
     loading,
     error,
-    selectOrganization,
+
     updateOrganization,
   } = useOrganization()
 
@@ -89,14 +89,14 @@ export function OrganizationPage() {
 
   if (loading) {
     return (
-      <section className="mx-auto max-w-4xl px-4 py-14 sm:px-6 lg:px-8">
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-8 animate-pulse space-y-4">
-          <div className="h-6 w-48 rounded bg-slate-800" />
-          <div className="h-4 w-80 rounded bg-slate-800/70" />
+      <section className="mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8">
+        <div className="rounded-md border border-line bg-surface p-5 animate-pulse space-y-4">
+          <div className="h-6 w-48 rounded bg-soft" />
+          <div className="h-4 w-80 rounded bg-soft" />
           <div className="grid gap-4 sm:grid-cols-3 pt-4">
-            <div className="h-20 rounded-xl bg-slate-800/60" />
-            <div className="h-20 rounded-xl bg-slate-800/60" />
-            <div className="h-20 rounded-xl bg-slate-800/60" />
+            <div className="h-20 rounded-md bg-soft" />
+            <div className="h-20 rounded-md bg-soft" />
+            <div className="h-20 rounded-md bg-soft" />
           </div>
         </div>
       </section>
@@ -105,11 +105,11 @@ export function OrganizationPage() {
 
   if (error) {
     return (
-      <section className="mx-auto max-w-2xl px-4 py-14 sm:px-6 lg:px-8">
-        <div className="rounded-xl border border-red-500/30 bg-slate-900/80 p-6 flex items-start gap-3 text-red-300">
+      <section className="mx-auto max-w-2xl px-4 py-8 sm:px-6 lg:px-8">
+        <div className="rounded-md border border-red-500/30 bg-surface p-6 flex items-start gap-3 text-danger">
           <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
           <div>
-            <h1 className="font-semibold text-white">
+            <h1 className="font-semibold text-ink">
               Could not load organizations
             </h1>
             <p className="mt-1 text-sm">{error}</p>
@@ -121,18 +121,17 @@ export function OrganizationPage() {
 
   if (organizations.length === 0) {
     return (
-      <section className="mx-auto max-w-3xl px-4 py-14 sm:px-6 lg:px-8 space-y-6">
+      <section className="mx-auto max-w-3xl px-4 py-8 sm:px-6 lg:px-8 space-y-6">
         <PendingInvitationsSection />
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-8 text-center">
-          <div className="mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-xl border border-blue-500/30 bg-blue-600/15 text-blue-400">
+        <div className="rounded-md border border-line bg-surface p-5 text-center">
+          <div className="mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-md border border-teal-500/30 bg-teal-600/15 text-brand">
             <Building2 className="h-6 w-6" />
           </div>
-          <h1 className="text-2xl font-semibold text-white">
+          <h1 className="text-2xl font-semibold text-ink">
             No Organizations Yet
           </h1>
-          <p className="mt-2 text-sm text-slate-400 max-w-md mx-auto">
-            Organizations are provisioned after Platform Administrator approval.
-            Submit an onboarding request or accept a pending invitation above.
+          <p className="mt-2 text-sm text-muted max-w-md mx-auto">
+            Accept an invitation or request approval for your organization.
           </p>
           <div className="mt-6">
             <Button to="/requests/new" variant="primary" size="md">
@@ -148,32 +147,21 @@ export function OrganizationPage() {
   const isOwner = activeOrganization?.role === 'owner'
 
   return (
-    <section className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:px-8 space-y-6">
+    <section className="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:px-8 space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-white">
-            Organizations
+          <h1 className="text-2xl font-semibold tracking-tight text-ink">
+            Workspace dashboard
           </h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Select an active organization or create a new tenant workspace.
+          <p className="mt-1 text-sm text-muted">
+            Manage files and access for {activeOrganization?.name}.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {organizations.length > 1 && (
-            <select
-              aria-label="Active organization"
-              value={activeOrganization?.organization_id || ''}
-              onChange={(e) => selectOrganization(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
-            >
-              {organizations.map((org) => (
-                <option key={org.organization_id} value={org.organization_id}>
-                  {org.name} ({org.organization_id} · {org.role})
-                </option>
-              ))}
-            </select>
-          )}
+          <Button to="/organization/documents?upload=1" size="sm">
+            Upload files
+          </Button>
           <Button to="/requests/new" variant="secondary" size="sm">
             <Plus className="h-4 w-4" />
             <span>Request Organization</span>
@@ -182,27 +170,27 @@ export function OrganizationPage() {
       </div>
 
       {activeOrganization && (
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 sm:p-8 shadow-xl shadow-slate-950/50">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between border-b border-slate-800 pb-6">
+        <div className="rounded-md border border-line bg-surface p-6 sm:p-6  ">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between border-b border-line pb-6">
             <div>
               <div className="flex flex-wrap items-center gap-2.5">
-                <h2 className="text-xl font-semibold text-white">
+                <h2 className="text-xl font-semibold text-ink">
                   {activeOrganization.name}
                 </h2>
-                <span className="rounded-md border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-blue-300">
+                <span className="rounded-md border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 font-mono text-xs font-semibold text-brand">
                   {activeOrganization.organization_id}
                 </span>
-                <span className="rounded-md border border-slate-700 bg-slate-800/70 px-2 py-0.5 font-mono text-xs text-slate-300">
+                <span className="rounded-md border border-line bg-soft px-2 py-0.5 font-mono text-xs text-muted">
                   {activeOrganization.tenant_id}
                 </span>
-                <span className="rounded-md border border-blue-500/30 bg-blue-500/10 px-2.5 py-0.5 text-xs font-medium capitalize text-blue-300">
+                <span className="rounded-md border border-teal-500/30 bg-teal-500/10 px-2.5 py-0.5 text-xs font-medium capitalize text-brand">
                   {activeOrganization.role}
                 </span>
-                <span className="rounded-md border border-slate-700 bg-slate-800/70 px-2 py-0.5 text-xs text-slate-300">
+                <span className="rounded-md border border-line bg-soft px-2 py-0.5 text-xs text-muted">
                   {activeOrganization.organization_type}
                 </span>
               </div>
-              <p className="mt-2 text-sm text-slate-300 max-w-2xl">
+              <p className="mt-2 text-sm text-muted max-w-2xl">
                 {activeOrganization.description ||
                   'No description provided for this organization.'}
               </p>
@@ -211,7 +199,7 @@ export function OrganizationPage() {
             <div className="flex flex-wrap items-center gap-2.5">
               <Button to="/organization/documents" variant="primary" size="sm">
                 <FileSearch className="h-4 w-4" />
-                <span>Documents &amp; Sentinel</span>
+                <span>Documents</span>
               </Button>
               <Button to="/organization/members" variant="secondary" size="sm">
                 <Users className="h-4 w-4" />
@@ -236,14 +224,14 @@ export function OrganizationPage() {
           </div>
 
           {saveError && (
-            <div className="mt-5 flex items-start gap-2.5 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
+            <div className="mt-5 flex items-start gap-2.5 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-sm text-danger">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{saveError}</span>
             </div>
           )}
 
           {saveSuccess && (
-            <div className="mt-5 flex items-center gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300">
+            <div className="mt-5 flex items-center gap-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-success">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
               <span>{saveSuccess}</span>
             </div>
@@ -252,14 +240,14 @@ export function OrganizationPage() {
           {editing && isOwner && (
             <form
               onSubmit={handleSave}
-              className="mt-6 space-y-4 rounded-xl border border-slate-800 bg-slate-950/60 p-5"
+              className="mt-6 space-y-4 rounded-md border border-line bg-canvas p-5"
               noValidate
             >
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label
                     htmlFor="edit-org-name"
-                    className="mb-1.5 block text-xs font-medium text-slate-300"
+                    className="mb-1.5 block text-xs font-medium text-muted"
                   >
                     Organization Name
                   </label>
@@ -269,13 +257,13 @@ export function OrganizationPage() {
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    className="w-full rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
                   />
                 </div>
                 <div>
                   <label
                     htmlFor="edit-org-website"
-                    className="mb-1.5 block text-xs font-medium text-slate-300"
+                    className="mb-1.5 block text-xs font-medium text-muted"
                   >
                     Website
                   </label>
@@ -285,14 +273,14 @@ export function OrganizationPage() {
                     value={website}
                     onChange={(e) => setWebsite(e.target.value)}
                     placeholder="https://example.com"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    className="w-full rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
                   />
                 </div>
               </div>
               <div>
                 <label
                   htmlFor="edit-org-desc"
-                  className="mb-1.5 block text-xs font-medium text-slate-300"
+                  className="mb-1.5 block text-xs font-medium text-muted"
                 >
                   Description
                 </label>
@@ -301,7 +289,7 @@ export function OrganizationPage() {
                   rows={2}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  className="w-full rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
                 />
               </div>
               <div className="flex justify-end gap-2">
@@ -333,38 +321,38 @@ export function OrganizationPage() {
           )}
 
           <dl className="mt-6 grid gap-4 sm:grid-cols-3">
-            <div className="rounded-xl border border-slate-800/80 bg-slate-950/50 p-4">
-              <dt className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-slate-500">
+            <div className="rounded-md border border-line bg-canvas p-4">
+              <dt className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-muted">
                 <Shield className="h-3.5 w-3.5" />
                 <span>Your Role</span>
               </dt>
-              <dd className="mt-1.5 text-sm font-medium capitalize text-white">
+              <dd className="mt-1.5 text-sm font-medium capitalize text-ink">
                 {activeOrganization.role}
               </dd>
             </div>
 
-            <div className="rounded-xl border border-slate-800/80 bg-slate-950/50 p-4">
-              <dt className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-slate-500">
+            <div className="rounded-md border border-line bg-canvas p-4">
+              <dt className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-muted">
                 <Users className="h-3.5 w-3.5" />
                 <span>Active Members</span>
               </dt>
-              <dd className="mt-1.5 text-sm font-medium text-white">
+              <dd className="mt-1.5 text-sm font-medium text-ink">
                 {activeOrganization.member_count}
               </dd>
             </div>
 
-            <div className="rounded-xl border border-slate-800/80 bg-slate-950/50 p-4">
-              <dt className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-slate-500">
+            <div className="rounded-md border border-line bg-canvas p-4">
+              <dt className="flex items-center gap-1.5 text-xs uppercase tracking-wider text-muted">
                 <Globe className="h-3.5 w-3.5" />
                 <span>Website</span>
               </dt>
-              <dd className="mt-1.5 text-sm text-slate-200 truncate">
+              <dd className="mt-1.5 text-sm text-ink truncate">
                 {activeOrganization.website ? (
                   <a
                     href={activeOrganization.website}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300"
+                    className="inline-flex items-center gap-1 text-brand hover:text-brand"
                   >
                     <span className="truncate">
                       {activeOrganization.website}
@@ -372,7 +360,7 @@ export function OrganizationPage() {
                     <ExternalLink className="h-3.5 w-3.5 shrink-0" />
                   </a>
                 ) : (
-                  <span className="text-slate-500">Not set</span>
+                  <span className="text-muted">Not set</span>
                 )}
               </dd>
             </div>

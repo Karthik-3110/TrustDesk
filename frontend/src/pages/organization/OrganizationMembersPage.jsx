@@ -29,8 +29,11 @@ const ASSIGNABLE_ROLES = ['member', 'reviewer', 'admin']
 
 export function OrganizationMembersPage() {
   const { user } = useAuth()
-  const { activeOrganization, loading: orgLoading, refreshOrganizations } =
-    useOrganization()
+  const {
+    activeOrganization,
+    loading: orgLoading,
+    refreshOrganizations,
+  } = useOrganization()
 
   const [members, setMembers] = useState([])
   const [invitations, setInvitations] = useState([])
@@ -55,14 +58,12 @@ export function OrganizationMembersPage() {
     setLoading(true)
     setError('')
     try {
-      const memberList = await fetchOrganizationMembers(orgId)
-      setMembers(memberList)
-      if (isOwner) {
-        const invList = await fetchOrganizationInvitations(orgId)
-        setInvitations(invList)
-      } else {
-        setInvitations([])
-      }
+      const [members, invitations] = await Promise.all([
+        fetchOrganizationMembers(orgId),
+        isOwner ? fetchOrganizationInvitations(orgId) : [],
+      ])
+      setMembers(members)
+      setInvitations(invitations)
     } catch (err) {
       setError(err?.message || 'Unable to load organization members.')
     } finally {
@@ -93,7 +94,7 @@ export function OrganizationMembersPage() {
       })
       setInviteEmail('')
       setSuccess(
-        `In-app invitation sent to ${created.invited_email}. They can accept or reject it from their TrustDesk dashboard.`
+        `In-app invitation sent to ${created.invited_email}. They can accept or reject it from their TrustDesk dashboard.`,
       )
       await loadData()
     } catch (err) {
@@ -124,10 +125,10 @@ export function OrganizationMembersPage() {
       const updated = await updateOrganizationMemberRoleApi(
         orgId,
         targetUserId,
-        newRole
+        newRole,
       )
       setSuccess(
-        `Updated ${updated.full_name} (${updated.user_id}) role to ${updated.role}.`
+        `Updated ${updated.full_name} (${updated.user_id}) role to ${updated.role}.`,
       )
       await loadData()
       await refreshOrganizations()
@@ -140,7 +141,7 @@ export function OrganizationMembersPage() {
     if (
       !orgId ||
       !window.confirm(
-        `Remove ${targetName} (${targetUserId}) from ${activeOrganization.name}?`
+        `Remove ${targetName} (${targetUserId}) from ${activeOrganization.name}?`,
       )
     ) {
       return
@@ -163,12 +164,12 @@ export function OrganizationMembersPage() {
 
   if (!activeOrganization) {
     return (
-      <section className="mx-auto max-w-2xl px-4 py-16 sm:px-6 lg:px-8">
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-8 text-center">
-          <h1 className="text-xl font-semibold text-white">
+      <section className="mx-auto max-w-2xl px-4 py-10 sm:px-6 lg:px-8">
+        <div className="rounded-md border border-line bg-surface p-5 text-center">
+          <h1 className="text-xl font-semibold text-ink">
             No Active Organization
           </h1>
-          <p className="mt-2 text-sm text-slate-400">
+          <p className="mt-2 text-sm text-muted">
             Select an organization first to view its members.
           </p>
           <div className="mt-6">
@@ -182,53 +183,53 @@ export function OrganizationMembersPage() {
   }
 
   return (
-    <section className="mx-auto max-w-4xl px-4 py-12 sm:px-6 lg:px-8 space-y-6">
+    <section className="mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8 space-y-6">
       <div>
         <Link
           to="/organization"
-          className="inline-flex items-center gap-1.5 text-sm text-slate-400 hover:text-white transition-colors"
+          className="inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink transition-colors"
         >
           <ArrowLeft className="h-4 w-4" />
           <span>Back to {activeOrganization.name}</span>
         </Link>
       </div>
 
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 sm:p-8 shadow-xl shadow-slate-950/50">
-        <div className="flex items-center justify-between gap-4 border-b border-slate-800 pb-5">
+      <div className="rounded-md border border-line bg-surface p-6 sm:p-6  ">
+        <div className="flex items-center justify-between gap-4 border-b border-line pb-5">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-blue-500/30 bg-blue-600/15 text-blue-400">
+            <div className="flex h-10 w-10 items-center justify-center rounded-md border border-teal-500/30 bg-teal-600/15 text-brand">
               <Users className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-xl font-semibold text-white">
+              <h1 className="text-xl font-semibold text-ink">
                 Organization Members
               </h1>
-              <p className="text-sm text-slate-400">
+              <p className="text-sm text-muted">
                 {activeOrganization.name} ·{' '}
-                <span className="font-mono text-blue-300">
+                <span className="font-mono text-brand">
                   {activeOrganization.organization_id}
                 </span>{' '}
                 /{' '}
-                <span className="font-mono text-slate-300">
+                <span className="font-mono text-muted">
                   {activeOrganization.tenant_id}
                 </span>
               </p>
             </div>
           </div>
-          <span className="rounded-md border border-slate-700 bg-slate-800/70 px-2.5 py-1 text-xs text-slate-300">
+          <span className="rounded-md border border-line bg-soft px-2.5 py-1 text-xs text-muted">
             {members.length} {members.length === 1 ? 'member' : 'members'}
           </span>
         </div>
 
         {error && (
-          <div className="mt-5 flex items-start gap-2.5 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
+          <div className="mt-5 flex items-start gap-2.5 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-sm text-danger">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>
         )}
 
         {success && (
-          <div className="mt-5 flex items-center gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300">
+          <div className="mt-5 flex items-center gap-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-success">
             <CheckCircle2 className="h-4 w-4 shrink-0" />
             <span>{success}</span>
           </div>
@@ -236,14 +237,14 @@ export function OrganizationMembersPage() {
 
         {loading ? (
           <div className="mt-6 space-y-3 animate-pulse">
-            <div className="h-14 rounded-xl bg-slate-800/60" />
-            <div className="h-14 rounded-xl bg-slate-800/60" />
+            <div className="h-14 rounded-md bg-soft" />
+            <div className="h-14 rounded-md bg-soft" />
           </div>
         ) : (
           <div className="mt-6 overflow-x-auto">
-            <table className="w-full text-left text-sm">
+            <table className="member-table w-full text-left text-sm">
               <thead>
-                <tr className="border-b border-slate-800 text-xs uppercase tracking-wider text-slate-500">
+                <tr className="border-b border-line text-xs uppercase tracking-wider text-muted">
                   <th className="pb-3 pr-4 font-medium">Member</th>
                   <th className="pb-3 pr-4 font-medium">User ID</th>
                   <th className="pb-3 pr-4 font-medium">Role</th>
@@ -253,18 +254,16 @@ export function OrganizationMembersPage() {
                   )}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70">
+              <tbody className="divide-y divide-line">
                 {members.map((member) => (
-                  <tr key={member.user_id} className="text-slate-200">
+                  <tr key={member.user_id} className="text-ink">
                     <td className="py-3.5 pr-4">
-                      <div className="font-medium text-white">
+                      <div className="font-medium text-ink">
                         {member.full_name}
                       </div>
-                      <div className="text-xs text-slate-400">
-                        {member.email}
-                      </div>
+                      <div className="text-xs text-muted">{member.email}</div>
                     </td>
-                    <td className="py-3.5 pr-4 font-mono text-xs text-blue-300">
+                    <td className="py-3.5 pr-4 font-mono text-xs text-brand">
                       {member.user_id}
                     </td>
                     <td className="py-3.5 pr-4">
@@ -275,7 +274,7 @@ export function OrganizationMembersPage() {
                           onChange={(e) =>
                             handleRoleChange(member.user_id, e.target.value)
                           }
-                          className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs capitalize text-white focus:border-blue-500 focus:outline-none"
+                          className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs capitalize text-ink focus:border-teal-500 focus-visible:outline-brand"
                         >
                           {ASSIGNABLE_ROLES.map((r) => (
                             <option key={r} value={r}>
@@ -284,13 +283,13 @@ export function OrganizationMembersPage() {
                           ))}
                         </select>
                       ) : (
-                        <span className="inline-flex items-center gap-1 rounded-md border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-xs font-medium capitalize text-blue-300">
+                        <span className="inline-flex items-center gap-1 rounded-md border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-xs font-medium capitalize text-brand">
                           <Shield className="h-3 w-3" />
                           {member.role}
                         </span>
                       )}
                     </td>
-                    <td className="py-3.5 pr-4 capitalize text-xs text-emerald-400">
+                    <td className="py-3.5 pr-4 capitalize text-xs text-success">
                       {member.status}
                     </td>
                     {isOwner && (
@@ -302,10 +301,10 @@ export function OrganizationMembersPage() {
                               onClick={() =>
                                 handleRemoveMember(
                                   member.user_id,
-                                  member.full_name
+                                  member.full_name,
                                 )
                               }
-                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-danger hover:bg-red-500/10 transition-colors cursor-pointer"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                               Remove
@@ -322,16 +321,16 @@ export function OrganizationMembersPage() {
       </div>
 
       {isOwner && (
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 sm:p-8 space-y-6">
+        <div className="rounded-md border border-line bg-surface p-6 sm:p-6 space-y-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-blue-500/30 bg-blue-600/15 text-blue-400">
+            <div className="flex h-10 w-10 items-center justify-center rounded-md border border-teal-500/30 bg-teal-600/15 text-brand">
               <MailPlus className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-lg font-semibold text-white">
+              <h2 className="text-lg font-semibold text-ink">
                 Invite Registered User
               </h2>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-muted">
                 The invitation appears directly in the user&apos;s TrustDesk
                 dashboard after they log in.
               </p>
@@ -339,7 +338,7 @@ export function OrganizationMembersPage() {
           </div>
 
           {inviteError && (
-            <div className="flex items-start gap-2.5 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
+            <div className="flex items-start gap-2.5 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-sm text-danger">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{inviteError}</span>
             </div>
@@ -356,19 +355,24 @@ export function OrganizationMembersPage() {
               value={inviteEmail}
               onChange={(e) => setInviteEmail(e.target.value)}
               placeholder="registered.user@organization.com"
-              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="flex-1 rounded-md border border-line bg-canvas px-3.5 py-2 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
             />
             <select
               aria-label="Invitation role"
               value={inviteRole}
               onChange={(e) => setInviteRole(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
             >
               <option value="member">Member</option>
               <option value="reviewer">Reviewer</option>
               <option value="admin">Admin</option>
             </select>
-            <Button type="submit" variant="primary" size="sm" disabled={inviting}>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={inviting}
+            >
               {inviting ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
@@ -379,35 +383,34 @@ export function OrganizationMembersPage() {
           </form>
 
           {invitations.length > 0 && (
-            <div className="border-t border-slate-800 pt-5 space-y-2.5">
-              <h3 className="text-xs font-medium uppercase tracking-wider text-slate-400">
+            <div className="border-t border-line pt-5 space-y-2.5">
+              <h3 className="text-xs font-medium uppercase tracking-wider text-muted">
                 Organization Invitations
               </h3>
-              <div className="divide-y divide-slate-800/70 rounded-xl border border-slate-800 bg-slate-950/50">
+              <div className="divide-y divide-line rounded-md border border-line bg-canvas">
                 {invitations.map((inv) => (
                   <div
                     key={inv.id}
                     className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
                   >
                     <div>
-                      <span className="text-white">{inv.invited_email}</span>
-                      <span className="ml-2 text-xs capitalize text-blue-300">
+                      <span className="text-ink">{inv.invited_email}</span>
+                      <span className="ml-2 text-xs capitalize text-brand">
                         ({inv.role})
                       </span>
-                      <div className="text-xs text-slate-500">
-                        Expires{' '}
-                        {new Date(inv.expires_at).toLocaleDateString()}
+                      <div className="text-xs text-muted">
+                        Expires {new Date(inv.expires_at).toLocaleDateString()}
                       </div>
                     </div>
                     <div className="flex items-center gap-2.5">
                       <span
                         className={`text-xs capitalize ${
                           inv.status === 'accepted'
-                            ? 'text-emerald-400'
+                            ? 'text-success'
                             : inv.status === 'rejected' ||
                                 inv.status === 'revoked'
-                              ? 'text-red-400'
-                              : 'text-amber-300'
+                              ? 'text-danger'
+                              : 'text-warning'
                         }`}
                       >
                         {inv.status}
@@ -416,7 +419,7 @@ export function OrganizationMembersPage() {
                         <button
                           type="button"
                           onClick={() => handleRevoke(inv.id)}
-                          className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-red-400 hover:bg-red-500/10 cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-danger hover:bg-red-500/10 cursor-pointer"
                         >
                           <Ban className="h-3.5 w-3.5" />
                           Revoke
