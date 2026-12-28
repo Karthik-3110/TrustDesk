@@ -11,12 +11,12 @@ function outcome(doc) {
   if (doc.extraction_status !== 'completed') return 'Extraction failed'
   if (doc.scan_status === 'failed') return 'Scan failed'
   if (doc.scan_status === 'suspicious') return 'Blocked'
-  if (doc.scan_status !== 'safe') return 'Requires review'
+  if (doc.scan_status !== 'safe') return 'Pending security review'
   if (doc.origin === 'external') return 'Submitted privately'
   return doc.publication_status === 'published'
-    ? 'Published'
+    ? 'Published successfully'
     : doc.intended_visibility === 'public'
-      ? 'Private draft'
+      ? 'Public upload — Publication blocked'
       : 'Internal'
 }
 
@@ -136,11 +136,16 @@ export function DocumentUploadQueue({
         },
       })
       const result = outcome(data)
+      const blockedReason =
+        result === 'Public upload — Publication blocked'
+          ? data.publication_block_reason ||
+            'Organization eligibility or verification blocked publication.'
+          : null
       update(id, {
         stage: result.endsWith('failed') ? 'Failed' : 'Completed',
         result,
         scan: scanLabel(data),
-        error: result.endsWith('failed') ? data.screening_summary : null,
+        error: result.endsWith('failed') ? data.screening_summary : blockedReason,
       })
     } catch (err) {
       update(id, {
