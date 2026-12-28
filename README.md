@@ -2,6 +2,14 @@
 
 TrustDesk is a multi-tenant document workspace. Approved organizations manage members, publish screened documents and privately review outside submissions. Visitors can browse the library and ask for relevant passages with citations.
 
+## Phase 1 trust engine
+
+Each Firebase identity gets a personal dashboard at `/personal`. Use Applications to save a draft, verify the applicant mailbox, prove DNS control and submit for legal and authorization review. Organization permissions come from active memberships. The independent reviewer signs in at `/superadmin`. See the [Phase 1 implementation report](docs/PHASE1.md) for API changes, access rules, rollout checks and limitations.
+
+Before serving traffic, back up PostgreSQL and storage, install the updated requirements and run Alembic as shown below. Revision `f120260001ab` is forward-only. Existing workspaces keep their members and documents but start as legacy. Public discovery and public file access resume only after an owner selects verification on the workspace dashboard and completes review. Legacy pending applicants must complete the new form. Direct platform provisioning also creates a private workspace.
+
+Set `TRUST_SMTP_HOST`, `TRUST_SMTP_PORT` (default 587), `TRUST_SMTP_USER`, `TRUST_SMTP_PASSWORD` and `TRUST_SMTP_FROM` in the backend environment. Use authenticated STARTTLS and allow outbound TXT resolution through a trusted recursive resolver. Missing email credentials block delivery with HTTP 503. Keep verification files in persistent private storage. Never serve the storage directory as static files.
+
 ## Architecture
 
 - `frontend/src` contains the React 19 and JavaScript app, Vite, Tailwind CSS 4, React Router, Axios, Firebase Web SDK and Lucide. `routes` lazy-loads pages. `components` holds shared layout and controls, `features/documents` holds the queue, forms, details and file viewer, and `contexts` manages identity and workspace selection.
@@ -54,19 +62,19 @@ npm.cmd ci
 npm.cmd run dev -- --host 127.0.0.1
 ```
 
-Open http://127.0.0.1:5173. Request an organization under Organization requests or accept an invitation. The workspace switcher lists active memberships. Owners and admins control public settings. Reviewers can also see and process external submissions. Regular members can upload internal files. An internal file needs an explicit publishing action to become public.
+Open http://127.0.0.1:5173. Apply under Applications or accept an invitation. The workspace switcher lists active memberships. Owners and admins control public settings. Reviewers can also see and process external submissions. Regular members can upload internal files. An internal file needs an explicit publishing action to become public.
 
 ## Independent Super Admin setup & emergency recovery
 
-TrustDesk uses a completely independent, singleton Super Admin stored in `platform_admins` (`id = 1`) with an Argon2id password hash and server-side revocable HttpOnly cookie sessions (`platform_admin_sessions`). It is NOT linked to the regular `users` table or Firebase Authentication.
+TrustDesk uses a completely independent, singleton Super Admin stored in `platform_admins` (`id = 1`) with an Argon2id password hash and server-side revocable sessions with a memory-only X-SuperAdmin-Token header (`platform_admin_sessions`). It is NOT linked to the regular `users` table or Firebase Authentication.
 
 ### First-time setup
 
 1. Add a strong, unique one-time setup key to `backend/.env`:
    ```env
    SUPERADMIN_SETUP_KEY=<your-one-time-setup-key>
-   ADMIN_SESSION_SECONDS=3600
-   ADMIN_IDLE_SECONDS=900
+   ADMIN_SESSION_SECONDS=1800
+   ADMIN_IDLE_SECONDS=300
    ```
    Never commit a real setup key to Git.
 2. Start the backend and frontend, then manually visit `/superadmin`.
@@ -100,6 +108,8 @@ In the disposable terminal at repository root, start a fresh PostgreSQL instance
 
 ```powershell
 $env:APP_ENV='test'
+$env:SENTINEL_ACTIVE_VERSION='v2'
+$env:TD_TEST_ADMIN_PASSWORD=[guid]::NewGuid().ToString('N')
 $env:POSTGRES_USER='postgres'
 $env:POSTGRES_PASSWORD=[guid]::NewGuid().ToString('N')
 $env:POSTGRES_DB='trustdesk_test'
@@ -117,17 +127,15 @@ docker exec trustdesk-qa-25439 pg_isready -U postgres
 .venv/Scripts/python -m alembic upgrade head
 .venv/Scripts/python -m alembic check
 .venv/Scripts/python -m pytest -q
-$env:TRUSTDESK_SUPERADMIN_FIREBASE_UID='e2e-admin'
 .venv/Scripts/python -m scripts.browser_fixtures
-$api=Start-Process -FilePath .venv/Scripts/python.exe -ArgumentList '-m uvicorn app.main:app --host 127.0.0.1 --port 18081' -WindowStyle Hidden -PassThru
+$env:TD_START_TEST_API='1'
+$env:PATH="$PWD\.venv\Scripts;$env:PATH"
 Set-Location ../frontend
 npx.cmd playwright install chromium
-# Wait for the isolated API to report ready before starting the browser suite.
-Invoke-RestMethod http://127.0.0.1:18081/health/ready
-npm.cmd run test:e2e
+npx.cmd playwright test tests/trust.spec.js
 ```
 
-Stop the isolated API and emulator after tests, then stop only the disposable database with `docker stop trustdesk-qa-25439`. Close the test shell to clear its environment. Browser screenshots and generated PDFs are in `TD_FIXTURES`. The browser suite uses the Firebase demo project, loopback-only API and emulator. It runs on Chromium and uses real uploads. Do not use existing user documents for fixtures.
+The focused browser test uses the independent test administrator and approved applications from pytest. The older `workflows.spec.js` expects Firebase administrator login and needs updating. Stop the emulator after tests and stop the disposable database with `docker stop trustdesk-qa-25439`. Close the disposable terminal to clear environment settings.
 
 ## Production build and deployment
 
@@ -142,7 +150,7 @@ Build from a clean workspace with the public HTTPS API URL and Firebase web conf
 
 - Review [Render's blueprint settings](https://render.com/docs/blueprint-spec) before applying `render.yaml`. The template proposes a paid standard service and 10 GB disk, disables automatic deploys and requires private inputs. Review cost and capacity first. No deployment is needed for local development.
 - Use a persistent private volume for `TRUSTDESK_STORAGE_ROOT`. The template expects documents under `/var/data/documents` and the complete V2.1 artifact under `/var/data/sentinel_v2_improved_distilbert`. Stage these privately before the first readiness check. Migrate existing stored bytes with their relative tenant keys. Back up database and file versions together and rehearse restoration.
-- Configure production `APP_ENV`, exact HTTPS `ALLOWED_ORIGINS`, trusted TLS proxy addresses in `FORWARDED_ALLOW_IPS`, PostgreSQL credentials and TLS certificate verification, Firebase credentials and administrator UID. Block direct traffic to the origin. Enforce per-IP and per-account throttling at the provider and proxy. Bound request sizes, read timeouts and worker resources. Set the proxy upload cap slightly above `MAX_UPLOAD_BYTES` for multipart overhead. The browser uses a five-minute transfer timeout. Native parsing and inference need host-level resource isolation for hostile workloads.
+- Configure production `APP_ENV`, exact HTTPS `ALLOWED_ORIGINS`, trusted TLS proxy addresses in `FORWARDED_ALLOW_IPS`, PostgreSQL credentials and TLS certificate verification, Firebase credentials and the one-time superadmin setup key. Block direct traffic to the origin. Enforce per-IP and per-account throttling at the provider and proxy. Bound request sizes, read timeouts and worker resources. Set the proxy upload cap slightly above `MAX_UPLOAD_BYTES` for multipart overhead. The browser uses a five-minute transfer timeout. Native parsing and inference need host-level resource isolation for hostile workloads.
 - Start with one API worker per model and volume. The worker admits two file requests by default and serializes calls to each shared native runtime. Queue limits and status are available at `/api/uploads/limits` and `/api/uploads/{request_id}`. Progress is process-local. A retry should reuse its UUID. Closing a tab cannot recall bytes already processed by the server.
 - Install backend dependencies, run `alembic upgrade head` once and start Uvicorn. Verify readiness, remote sign-in, MFA, reset, suspension, tenant isolation, published/unpublished access and storage durability on staging before release. The readiness endpoint does not test real Firebase sign-in or disk persistence across redeploys.
 - Sentinel screens extracted text for prompt injection. Apply independent antivirus and document sanitization controls as required before accepting untrusted files. Download-disabled visitors receive text extracts instead of the original. A member can re-upload missing historical files from Documents → View → Versions.
