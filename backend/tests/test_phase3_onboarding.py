@@ -1,3 +1,4 @@
+from trust_helpers import admin_headers, ready
 import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +12,6 @@ from app.db.models import (
     AuditLog,
     Membership,
     OrganizationRequest,
-    PlatformAdmin,
     Tenant,
     User,
 )
@@ -48,6 +48,12 @@ def _cleanup(
     try:
         if request_ids:
             req_uuids = [uuid.UUID(r) for r in request_ids]
+            from app.db.models import Challenge, Notification
+
+            db.query(Challenge).filter(Challenge.request_id.in_(req_uuids)).delete()
+            db.query(Notification).filter(
+                Notification.user_id.in_(db.query(User.id).filter(User.firebase_uid.in_(user_uids)))
+            ).delete(synchronize_session=False)
             db.query(OrganizationRequest).filter(
                 OrganizationRequest.id.in_(req_uuids)
             ).delete(synchronize_session=False)
@@ -58,16 +64,15 @@ def _cleanup(
             db.query(AuditLog).filter(AuditLog.tenant_id.in_(tenant_ids)).delete(
                 synchronize_session=False
             )
+            from app.db.models import Invitation
+
+            db.query(Invitation).filter(Invitation.tenant_id.in_(tenant_ids)).delete()
             db.query(Membership).filter(Membership.tenant_id.in_(tenant_ids)).delete(
                 synchronize_session=False
             )
             db.query(Tenant).filter(Tenant.id.in_(tenant_ids)).delete(
                 synchronize_session=False
             )
-        if admin_user_ids:
-            db.query(PlatformAdmin).filter(
-                PlatformAdmin.user_id.in_(admin_user_ids)
-            ).delete(synchronize_session=False)
         if user_uids:
             db.query(User).filter(User.firebase_uid.in_(user_uids)).delete(
                 synchronize_session=False
@@ -112,12 +117,7 @@ def test_admin_controlled_onboarding_and_member_management():
     created_requests: list[str] = []
     created_tenants: list[str] = []
 
-    db = SessionLocal()
-    try:
-        db.add(PlatformAdmin(user_id=admin_user["id"], role="super_admin"))
-        db.commit()
-    finally:
-        db.close()
+    platform = admin_headers(client)
 
     def fake_verify(token: str) -> dict:
         uid = token.removeprefix("token-")
@@ -131,7 +131,7 @@ def test_admin_controlled_onboarding_and_member_management():
     try:
         with patch("app.core.security.verify_firebase_id_token", side_effect=fake_verify):
             h_req = {"Authorization": f"Bearer token-{requester['firebase_uid']}"}
-            h_admin = {"Authorization": f"Bearer token-{admin_user['firebase_uid']}"}
+            h_admin = platform
             h_mem = {"Authorization": f"Bearer token-{member_user['firebase_uid']}"}
             h_out = {"Authorization": f"Bearer token-{outsider['firebase_uid']}"}
 
@@ -142,7 +142,7 @@ def test_admin_controlled_onboarding_and_member_management():
                     json={"name": "Unauthorized Direct Org"},
                     headers=h_req,
                 ).status_code
-                == 403
+                == 401
             )
 
             # 2. Requester submits organization request -> pending, NO org/tenant created
@@ -184,19 +184,17 @@ def test_admin_controlled_onboarding_and_member_management():
                 db.close()
 
             # 3. Normal user cannot approve/reject or access admin APIs
-            assert (
-                client.get("/api/admin/organization-requests", headers=h_req).status_code
-                == 403
-            )
+            assert client.get("/api/admin/organization-requests", headers=h_req).status_code == 401
             assert (
                 client.post(
                     f"/api/admin/organization-requests/{req_data['id']}/approve",
                     headers=h_req,
                 ).status_code
-                == 403
+                == 401
             )
 
             # 4. Admin approves pending request -> creates Oxxx and Txxx + owner membership
+            ready(client, req_data["id"], h_req, h_admin)
             app_res = client.post(
                 f"/api/admin/organization-requests/{req_data['id']}/approve",
                 json={"review_notes": "Verified"},
@@ -238,6 +236,7 @@ def test_admin_controlled_onboarding_and_member_management():
 
             rej_res = client.post(
                 f"/api/admin/organization-requests/{rej_id}/reject",
+                json={"review_notes": "Insufficient evidence"},
                 headers=h_admin,
             )
             assert rej_res.status_code == 200
@@ -263,7 +262,7 @@ def test_admin_controlled_onboarding_and_member_management():
                     json={"user_id": member_user["id"], "role": "member"},
                     headers=h_req,
                 ).status_code
-                == 403
+                == 401
             )
 
             # Admin adds member_user with role 'member'
@@ -275,6 +274,10 @@ def test_admin_controlled_onboarding_and_member_management():
             assert add_res.status_code == 201, add_res.text
             assert add_res.json()["role"] == "member"
 
+            invitation = client.get("/api/me/invitations", headers=h_mem).json()[0]
+            assert client.post(
+                "/api/me/invitations/" + invitation["id"] + "/accept", headers=h_mem
+            ).is_success
             # Duplicate membership rejected with 409
             assert (
                 client.post(
@@ -344,12 +347,7 @@ def test_concurrent_admin_approvals_never_duplicate_o_or_t_ids():
     created_requests: list[str] = []
     created_tenants: list[str] = []
 
-    db = SessionLocal()
-    try:
-        db.add(PlatformAdmin(user_id=admin_user["id"], role="super_admin"))
-        db.commit()
-    finally:
-        db.close()
+    platform = admin_headers(client)
 
     def fake_verify(token: str) -> dict:
         uid = token.removeprefix("token-")
@@ -363,7 +361,7 @@ def test_concurrent_admin_approvals_never_duplicate_o_or_t_ids():
     try:
         with patch("app.core.security.verify_firebase_id_token", side_effect=fake_verify):
             h_req = {"Authorization": f"Bearer token-{requester['firebase_uid']}"}
-            h_admin = {"Authorization": f"Bearer token-{admin_user['firebase_uid']}"}
+            h_admin = platform
 
             for i in range(4):
                 res = client.post(
@@ -379,6 +377,9 @@ def test_concurrent_admin_approvals_never_duplicate_o_or_t_ids():
                 )
                 assert res.status_code == 201
                 created_requests.append(res.json()["id"])
+
+            for rid in created_requests:
+                ready(client, rid, h_req, h_admin)
 
             def approve_one(req_id: str) -> dict:
                 res = client.post(
