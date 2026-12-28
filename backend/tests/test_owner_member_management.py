@@ -1,4 +1,3 @@
-import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
