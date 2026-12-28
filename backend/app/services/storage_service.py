@@ -1,10 +1,11 @@
+import os
 import hashlib
 import uuid
 from pathlib import Path
 
 from app.core.config import settings
 
-STORAGE_ROOT = (settings.backend_dir / "storage" / "documents").resolve()
+STORAGE_ROOT = Path(os.getenv("TRUSTDESK_STORAGE_ROOT", settings.backend_dir / "storage" / "documents")).resolve()
 
 
 def _ensure_root() -> Path:
@@ -37,7 +38,12 @@ def save_document_bytes(*, tenant_id: str, extension: str, data: bytes) -> str:
     if tenant_dir not in target.parents:
         raise ValueError("Invalid target storage path.")
 
-    target.write_bytes(data)
+    try:
+        with open(target, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
+            stream.write(data)
+    except OSError:
+        target.unlink(missing_ok=True)
+        raise
     return f"{safe_tenant}/{filename}"
 
 
