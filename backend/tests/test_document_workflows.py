@@ -1,3 +1,5 @@
+from trust_helpers import admin_headers
+
 """Real PostgreSQL, filesystem and V2.1. Only the Firebase boundary uses test identities."""
 
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +11,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 
 from app.main import app
-from app.core.config import settings
 from app.db.database import engine, SessionLocal
 from app.db.models import DocumentChunk, User, Membership
 from app.services.public_library_service import list_public_organizations
@@ -34,7 +35,6 @@ def workspace(monkeypatch):
         )
 
     monkeypatch.setattr("app.core.security.verify_firebase_id_token", identity)
-    monkeypatch.setattr(settings, "superadmin_firebase_uid", seed + "owner")
     with TestClient(app) as api:
         headers = {
             role: {"Authorization": "Bearer " + role}
@@ -43,12 +43,20 @@ def workspace(monkeypatch):
         users = {
             role: api.post("/api/auth/session", headers=h).json()["id"] for role, h in headers.items()
         }
+        headers["platform"] = admin_headers(api)
         org = api.post(
             "/api/organizations",
-            headers=headers["owner"],
-            json={"name": "QA " + seed, "organization_type": "Education"},
+            headers=headers["platform"],
+            json={
+                "official_email": seed + "owner@example.org",
+                "name": "QA " + seed,
+                "organization_type": "Education",
+            },
         ).json()
         with SessionLocal.begin() as db:
+            from app.db.models import Tenant
+
+            db.get(Tenant, org["tenant_id"]).verification = "verified"
             db.add(
                 Membership(
                     user_id=users["member"], tenant_id=org["tenant_id"], role="member", status="active"
@@ -74,8 +82,8 @@ def test_document_lifecycle(workspace):
         )
 
     assert api.get("/health/ready").status_code == 200
-    assert api.get("/api/admin/overview", headers=h["guest"]).status_code == 403
-    assert api.get("/api/admin/overview", headers=owner).status_code == 200
+    assert api.get("/api/admin/overview", headers=h["guest"]).status_code == 401
+    assert api.get("/api/admin/overview", headers=h["platform"]).status_code == 200
     assert send(fields, role="member").status_code == 403
     assert send({}, b"invalid").status_code == 415
     assert (
@@ -143,7 +151,7 @@ def test_document_lifecycle(workspace):
     assert (
         api.patch(
             "/api/admin/organizations/" + org["organization_id"] + "/status?state=suspended",
-            headers=owner,
+            headers=h["platform"],
         ).status_code
         == 200
     )
@@ -163,6 +171,117 @@ def test_directory_query_count(workspace):
         assert len(count) == 3
     finally:
         event.remove(engine, "before_cursor_execute", record)
+
+
+def test_directory_visibility_and_filters(workspace):
+    from app.db.models import Tenant
+
+    api, headers, org = workspace
+    url = "/api/public/organizations"
+    name = org["name"]
+    industry = uuid4().hex
+
+    def directory(q="", sector="", page=1, size=12):
+        res = api.get(url, params=dict(q=q, industry=sector, page=page, page_size=size))
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert (data["page"], data["page_size"]) == (page, size)
+        return data
+
+    def update(**changes):
+        with SessionLocal.begin() as db:
+            db.query(Tenant).filter_by(id=org["tenant_id"]).update(changes)
+
+    assert directory()["total"] >= 1
+    assert directory(name)["items"][0]["organization_id"] == org["organization_id"]
+    update(industry=industry)
+    assert directory(sector=industry)["total"] == 1
+    assert directory(name.lower(), industry.upper())["total"] == 1
+    assert directory(name, industry, 2, 1) == dict(items=[], total=1, page=2, page_size=1)
+    assert directory(uuid4().hex) == dict(items=[], total=0, page=1, page_size=12)
+    assert directory(name, uuid4().hex)["total"] == 0
+    for fields in (
+        dict(verification="legacy"),
+        dict(verification="pending"),
+        dict(status="suspended"),
+        dict(status="revoked"),
+        dict(public_portal_enabled=False),
+        dict(public_discoverable=False),
+    ):
+        update(
+            **(
+                dict(
+                    verification="verified",
+                    status="active",
+                    public_portal_enabled=True,
+                    public_discoverable=True,
+                )
+                | fields
+            )
+        )
+        assert directory(name)["total"] == 0
+        assert api.get(url + "/" + org["slug"]).status_code == 404
+    update(public_discoverable=True)
+    assert api.get(url + "/" + org["slug"]).status_code == 200
+    base = "/api/organizations/" + org["organization_id"]
+    for suffix in (
+        "",
+        "/overview",
+        "/members",
+        "/invitations",
+        "/documents/categories",
+        "/documents?section=internal",
+        "/documents?section=published",
+        "/audit",
+    ):
+        assert api.get(base + suffix, headers=headers["owner"]).status_code == 200
+
+
+@pytest.mark.parametrize("environment", ["development", "production"])
+def test_directory_missing_column_is_sanitized(workspace, monkeypatch, caplog, environment):
+    from sqlalchemy import text
+    from app.core.config import settings
+    from app.db.database import get_db
+
+    api, _, _ = workspace
+    monkeypatch.setattr(settings, "app_env", environment)
+    secret = uuid4().hex
+
+    # A transaction-local shadow of the pre-migration schema, with no data.
+    def stale_schema():
+        with SessionLocal() as db:
+            db.execute(
+                text(
+                    "CREATE TEMP TABLE tenants ON COMMIT DROP AS "
+                    "SELECT id FROM public.tenants WITH NO DATA"
+                )
+            )
+            try:
+                yield db
+            finally:
+                db.rollback()
+
+    app.dependency_overrides[get_db] = stale_schema
+    try:
+        res = api.get("https://testserver/api/public/organizations", params={"q": secret})
+    finally:
+        app.dependency_overrides.pop(get_db)
+    assert res.status_code == 500
+    assert set(res.json()) == {"detail"}
+    assert secret not in res.text + caplog.text
+    assert "tenants" not in res.text
+    assert "ProgrammingError" in caplog.text
+    for marker in (
+        "UndefinedColumn",
+        "42703",
+        "table=tenants",
+        "column=verification",
+        "SELECT count",
+        "public_library_service.py",
+        "Traceback",
+    ):
+        assert (marker in caplog.text) == (environment == "development")
+    assert api.get("https://testserver/api/public/organizations").status_code == 200
 
 
 def test_failed_retry_and_concurrent_replay(workspace, tmp_path):
@@ -194,10 +313,10 @@ def test_failed_retry_and_concurrent_replay(workspace, tmp_path):
     assert len(api.get(base + "/" + failed["document_id"] + "/versions", headers=h["owner"]).json()) == 2
 
 
-def test_admin_mfa_and_rate_limits(workspace, monkeypatch):
+def test_admin_isolation_and_rate_limits(workspace, monkeypatch):
     api, h, _ = workspace
-    monkeypatch.setattr(settings, "require_admin_mfa", True)
-    assert api.get("/api/admin/overview", headers=h["owner"]).status_code == 403
+
+    assert api.get("/api/admin/overview", headers=h["owner"]).status_code == 401
     assert api.get("/api/admin/activity").status_code == 401
     from app.core.request_controls import RequestControls
     from fastapi import FastAPI
@@ -212,13 +331,12 @@ def test_admin_mfa_and_rate_limits(workspace, monkeypatch):
 
 def test_platform_settings_and_error_paths(workspace):
     from unittest.mock import patch
-    from fastapi import HTTPException
     from sqlalchemy.exc import ProgrammingError
     from app.services import invitation_service, organization_service
 
     api, h, _ = workspace
     with SessionLocal() as db:
-        user = db.query(User).filter_by(firebase_uid=settings.superadmin_firebase_uid).one()
+        user = db.query(User).first()
         with patch.object(
             db, "query", side_effect=ProgrammingError("query", {}, Exception("unavailable"))
         ):
@@ -226,13 +344,13 @@ def test_platform_settings_and_error_paths(workspace):
                 (invitation_service.list_my_pending_invitations, {"current_user": user}),
                 (organization_service.list_user_organizations, {"user_id": user.id}),
             ):
-                with pytest.raises(HTTPException) as error:
+                # Preserve the original driver error for the central HTTP handler.
+                with pytest.raises(ProgrammingError):
                     call(db, **args)
-                assert error.value.status_code == 503
     path = "/api/admin/settings?accept_requests="
-    assert api.patch(path + "false", headers=h["member"]).status_code == 403
+    assert api.patch(path + "false", headers=h["member"]).status_code == 401
     try:
-        assert api.patch(path + "false", headers=h["owner"]).status_code == 200
+        assert api.patch(path + "false", headers=h["platform"]).status_code == 200
         assert (
             api.post(
                 "/api/organization-requests",
@@ -248,4 +366,4 @@ def test_platform_settings_and_error_paths(workspace):
             == 409
         )
     finally:
-        assert api.patch(path + "true", headers=h["owner"]).status_code == 200
+        assert api.patch(path + "true", headers=h["platform"]).status_code == 200
