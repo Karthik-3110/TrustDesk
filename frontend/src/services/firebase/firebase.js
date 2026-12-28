@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp } from 'firebase/app'
 import {
   getAuth,
+  connectAuthEmulator,
   GoogleAuthProvider,
   signInWithPopup,
   createUserWithEmailAndPassword,
@@ -19,6 +20,15 @@ let auth = null
 if (isFirebaseConfigured()) {
   app = getApps().length > 0 ? getApp() : initializeApp(env.firebase)
   auth = getAuth(app)
+  if (
+    import.meta.env.DEV &&
+    import.meta.env.MODE === 'e2e' &&
+    env.firebase.projectId === 'demo-trustdesk'
+  ) {
+    connectAuthEmulator(auth, 'http://127.0.0.1:19099', {
+      disableWarnings: true,
+    })
+  }
 }
 
 const googleProvider = new GoogleAuthProvider()
@@ -27,7 +37,7 @@ googleProvider.setCustomParameters({ prompt: 'select_account' })
 function requireAuth() {
   if (!auth) {
     throw new Error(
-      'Firebase is not configured. Add your VITE_FIREBASE_* variables to frontend/.env.'
+      'Firebase is not configured. Add your VITE_FIREBASE_* variables to frontend/.env.',
     )
   }
   return auth
@@ -43,7 +53,7 @@ export async function registerWithEmail({ fullName, email, password }) {
   const credential = await createUserWithEmailAndPassword(
     authInstance,
     email.trim(),
-    password
+    password,
   )
 
   if (fullName && fullName.trim()) {
@@ -114,7 +124,7 @@ export function mapFirebaseAuthError(error) {
     case 'auth/network-request-failed':
       return 'Network error. Please check your internet connection.'
     default:
-      return error?.message || 'Authentication failed. Please try again.'
+      return 'Could not complete sign-in. Check your account and try again.'
   }
 }
 
