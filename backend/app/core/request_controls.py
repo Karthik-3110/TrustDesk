@@ -1,0 +1,75 @@
+"""Per-worker admission control. Mirror body, timeout and rate limits at the TLS proxy."""
+
+from collections import OrderedDict
+from threading import BoundedSemaphore
+from time import monotonic
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+from app.core.config import settings
+
+
+class RequestControls:
+    def __init__(self, app):
+        self.app = app
+        self.slots = BoundedSemaphore(settings.upload_concurrency)
+        self.clients = OrderedDict()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        request = Request(scope)
+        path = scope["path"].rstrip("/")
+        post = scope["method"] == "POST"
+        upload = post and path.endswith(("/upload", "/versions", "/submissions"))
+
+        async def reject(code, message):
+            return await JSONResponse({"detail": message}, code, headers={"Cache-Control": "no-store"})(
+                scope, receive, send
+            )
+
+        if settings.app_env == "production" and scope["scheme"] != "https":
+            return await reject(400, "HTTPS required.")
+        if upload or path in ("/api/auth/session", "/api/auth/me", "/api/public/ask"):
+            key = (request.client.host if request.client else "", "upload" if upload else path)
+            now = monotonic()
+            start, count = self.clients.get(key, (now, 0))
+            if now - start >= 60:
+                start, count = now, 0
+            self.clients[key] = (start, count + 1)
+            self.clients.move_to_end(key)
+            if len(self.clients) > 10000:
+                self.clients.popitem(last=False)
+            limit = 60 if upload else 30
+            if count >= limit:
+                return await reject(429, "Too many requests. Try again in a minute.")
+        if upload:
+            length = request.headers.get("content-length", "")
+            if not length.isdecimal():
+                return await reject(411, "Upload length required.")
+            if int(length) > settings.max_upload_bytes + 65536:
+                return await reject(413, "File exceeds the upload limit.")
+            if not self.slots.acquire(blocking=False):
+                return await reject(429, "All upload slots are busy. Retry shortly.")
+
+        async def secured(message):
+            if message["type"] == "http.response.start":
+                headers = message["headers"]
+                headers.extend(
+                    [
+                        (b"x-content-type-options", b"nosniff"),
+                        (b"cache-control", b"private, no-store"),
+                        (b"referrer-policy", b"no-referrer"),
+                        (b"x-frame-options", b"DENY"),
+                    ]
+                )
+                if settings.app_env == "production":
+                    headers.append((b"strict-transport-security", b"max-age=31536000"))
+            await send(message)
+
+        try:
+            await self.app(scope, receive, secured)
+        finally:
+            if upload:
+                self.slots.release()
