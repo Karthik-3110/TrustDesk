@@ -1,3 +1,4 @@
+import { Report } from '../Workspaces'
 import { DocumentUploadQueue } from '../../features/documents/DocumentUploadQueue'
 import { useAuth } from '../../hooks/useAuth'
 import { useOrganization } from '../../hooks/useOrganization'
@@ -56,7 +57,7 @@ export function PublicOrganizationPage() {
     setError('')
     try {
       const [profile, docPage] = await Promise.all([
-        org || fetchPublicOrganizationProfile(slug, controller.signal),
+        fetchPublicOrganizationProfile(slug, controller.signal),
         fetchPublicOrganizationDocuments(
           slug,
           {
@@ -76,6 +77,8 @@ export function PublicOrganizationPage() {
       setPage(nextPage)
     } catch (err) {
       if (controller.signal.aborted) return
+      setOrg(null)
+      setDocs([])
       setError(err.message || 'Public organization portal not found.')
     } finally {
       if (!controller.signal.aborted) setLoading(false)
@@ -193,6 +196,10 @@ export function PublicOrganizationPage() {
       </div>
 
       {error && <p role="alert">{error}</p>}
+      <p className="text-brand">
+        Verified organization / {org.organization_type}
+      </p>
+      {isAuthenticated && <Report slug={slug} />}
       {!organizations.some((o) => o.organization_id === org.organization_id) &&
         (isAuthenticated ? (
           <button
