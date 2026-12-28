@@ -11,7 +11,9 @@ export async function fetchMyOrganizationRequests() {
 }
 
 export async function fetchMyOrganizationRequest(requestId) {
-  const response = await apiClient.get(`/api/organization-requests/${requestId}`)
+  const response = await apiClient.get(
+    `/api/organization-requests/${requestId}`,
+  )
   return response.data
 }
 
@@ -26,7 +28,7 @@ export async function adminFetchRequests(statusFilter = '') {
 export async function adminApproveRequest(requestId, reviewNotes = '') {
   const response = await apiClient.post(
     `/api/admin/organization-requests/${requestId}/approve`,
-    { review_notes: reviewNotes || null }
+    { review_notes: reviewNotes || null },
   )
   return response.data
 }
@@ -34,7 +36,7 @@ export async function adminApproveRequest(requestId, reviewNotes = '') {
 export async function adminRejectRequest(requestId, reviewNotes = '') {
   const response = await apiClient.post(
     `/api/admin/organization-requests/${requestId}/reject`,
-    { review_notes: reviewNotes || null }
+    { review_notes: reviewNotes || null },
   )
   return response.data
 }
@@ -44,9 +46,10 @@ export async function adminFetchOrganizations() {
   return response.data
 }
 
-export async function adminFetchOrganizationMembers(organizationId) {
+export async function adminFetchOrganizationMembers(organizationId, signal) {
   const response = await apiClient.get(
-    `/api/admin/organizations/${organizationId}/members`
+    `/api/admin/organizations/${organizationId}/members`,
+    { signal },
   )
   return response.data
 }
@@ -59,7 +62,7 @@ export async function adminFetchUsers() {
 export async function adminAddOrganizationMember(organizationId, payload) {
   const response = await apiClient.post(
     `/api/admin/organizations/${organizationId}/members`,
-    payload
+    payload,
   )
   return response.data
 }
@@ -67,13 +70,13 @@ export async function adminAddOrganizationMember(organizationId, payload) {
 export async function adminUpdateMemberRole(organizationId, userId, role) {
   const response = await apiClient.patch(
     `/api/admin/organizations/${organizationId}/members/${userId}`,
-    { role }
+    { role },
   )
   return response.data
 }
 
 export async function adminRemoveMember(organizationId, userId) {
   await apiClient.delete(
-    `/api/admin/organizations/${organizationId}/members/${userId}`
+    `/api/admin/organizations/${organizationId}/members/${userId}`,
   )
 }

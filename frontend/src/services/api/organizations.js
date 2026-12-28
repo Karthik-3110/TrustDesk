@@ -10,22 +10,17 @@ export async function createOrganizationApi(payload) {
   return response.data
 }
 
-export async function fetchOrganizationDetail(organizationId) {
-  const response = await apiClient.get(`/api/organizations/${organizationId}`)
-  return response.data
-}
-
 export async function updateOrganizationApi(organizationId, payload) {
   const response = await apiClient.patch(
     `/api/organizations/${organizationId}`,
-    payload
+    payload,
   )
   return response.data
 }
 
 export async function fetchOrganizationMembers(organizationId) {
   const response = await apiClient.get(
-    `/api/organizations/${organizationId}/members`
+    `/api/organizations/${organizationId}/members`,
   )
   return response.data
 }
@@ -33,17 +28,17 @@ export async function fetchOrganizationMembers(organizationId) {
 export async function updateOrganizationMemberRoleApi(
   organizationId,
   userId,
-  role
+  role,
 ) {
   const response = await apiClient.patch(
     `/api/organizations/${organizationId}/members/${userId}/role`,
-    { role }
+    { role },
   )
   return response.data
 }
 
 export async function removeOrganizationMemberApi(organizationId, userId) {
   await apiClient.delete(
-    `/api/organizations/${organizationId}/members/${userId}`
+    `/api/organizations/${organizationId}/members/${userId}`,
   )
 }
