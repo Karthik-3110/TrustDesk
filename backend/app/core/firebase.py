@@ -122,6 +122,8 @@ def get_firebase_app() -> firebase_admin.App:
         return firebase_admin.get_app()
 
     try:
+        if settings.app_env == "test" and os.getenv("FIREBASE_AUTH_EMULATOR_HOST") == "127.0.0.1:19099":
+            return firebase_admin.initialize_app(options={"projectId": "demo-trustdesk"})
         cred = _resolve_credential()
         app = firebase_admin.initialize_app(cred)
         logger.info("Firebase Admin SDK initialized successfully.")
@@ -142,7 +144,7 @@ def verify_firebase_id_token(id_token: str) -> dict[str, Any]:
     """Verify a Firebase ID token and return its decoded claims."""
     app = get_firebase_app()
     try:
-        return firebase_auth.verify_id_token(id_token, app=app, check_revoked=False)
+        return firebase_auth.verify_id_token(id_token, app=app, check_revoked=settings.app_env == "production")
     except firebase_auth.CertificateFetchError as exc:
         logger.error("Failed to fetch Firebase public certificates: %s", type(exc).__name__)
         raise FirebaseServiceUnavailableError(
