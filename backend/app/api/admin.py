@@ -1,18 +1,22 @@
 from datetime import datetime
+from typing import Literal
+from sqlalchemy import func
+from app.services.audit_service import record_audit_event
+from app.core.config import settings
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.onboarding import OrganizationRequestResponse, serialize_org_request
+from app.api.onboarding import OrganizationRequestResponse, serialize_org_request, serialize_requests
 from app.api.organizations import OrganizationMemberResponse
 from app.core.security import require_platform_admin
 from app.db.database import get_db
-from app.db.models import User
+from app.db.models import User, AuditLog, Document, Tenant, PlatformSettings, OrganizationRequest
 from app.services import onboarding_service, organization_service
 
-router = APIRouter(prefix="/api/admin", tags=["admin"])
+router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_platform_admin)])
 
 
 class ApproveRequestBody(BaseModel):
@@ -64,7 +68,7 @@ def admin_list_requests_endpoint(
     db: Session = Depends(get_db),
 ) -> list[OrganizationRequestResponse]:
     rows = onboarding_service.admin_list_requests(db, status_filter=status)
-    return [serialize_org_request(req, db) for req in rows]
+    return serialize_requests(rows, db)
 
 
 @router.get(
@@ -168,9 +172,7 @@ def admin_get_organization_endpoint(
     _: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> AdminOrganizationSummary:
-    t, count = organization_service.admin_get_organization_by_org_id(
-        db, organization_id=organization_id
-    )
+    t, count = organization_service.admin_get_organization_by_org_id(db, organization_id=organization_id)
     return AdminOrganizationSummary(
         organization_id=t.organization_id,
         tenant_id=t.id,
@@ -195,9 +197,7 @@ def admin_list_organization_members_endpoint(
     _: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> list[OrganizationMemberResponse]:
-    t, _ = organization_service.admin_get_organization_by_org_id(
-        db, organization_id=organization_id
-    )
+    t, _ = organization_service.admin_get_organization_by_org_id(db, organization_id=organization_id)
     rows = organization_service.list_organization_members(db, tenant_id=t.id)
     return [
         OrganizationMemberResponse(
@@ -279,12 +279,98 @@ def admin_remove_member_endpoint(
     admin_user: User = Depends(require_platform_admin),
     db: Session = Depends(get_db),
 ) -> None:
-    t, _ = organization_service.admin_get_organization_by_org_id(
-        db, organization_id=organization_id
-    )
+    t, _ = organization_service.admin_get_organization_by_org_id(db, organization_id=organization_id)
     organization_service.remove_organization_member(
         db,
         tenant=t,
         actor_user=admin_user,
         target_user_id=user_id,
     )
+
+
+@router.get("/overview")
+def overview(db: Session = Depends(get_db)):
+    return {
+        "accept_requests": db.get(PlatformSettings, 1).accept_requests,
+        "organizations": db.query(Tenant).count(),
+        "pending": db.query(OrganizationRequest).filter_by(status="pending").count(),
+        "users": db.query(User).count(),
+        "screening": dict(
+            db.query(Document.scan_status, func.count(Document.id)).group_by(Document.scan_status).all()
+        ),
+        "limits": {
+            "upload_mb": settings.max_upload_bytes / 1048576,
+            "files": settings.max_upload_files,
+            "mfa_required": settings.require_admin_mfa,
+            "session_seconds": settings.admin_session_seconds,
+        },
+    }
+
+
+@router.get("/activity")
+def activity(page: int = Query(1, ge=1), security: bool = False, db: Session = Depends(get_db)):
+    query = db.query(
+        AuditLog.created_at,
+        AuditLog.actor_user_id,
+        AuditLog.tenant_id,
+        AuditLog.action,
+        AuditLog.entity_id,
+    )
+    if security:
+        query = query.filter(
+            AuditLog.action.in_(
+                [
+                    "document.scanned",
+                    "organization.suspended",
+                    "membership.removed",
+                    "membership.role_changed",
+                    "admin.denied",
+                ]
+            )
+        )
+    rows = (
+        query.order_by(AuditLog.created_at.desc(), AuditLog.id).offset((page - 1) * 25).limit(26).all()
+    )
+    return [dict(row._mapping) for row in rows]
+
+
+@router.patch("/organizations/{organization_id}/status")
+def change_status(
+    organization_id: str,
+    state: Literal["active", "suspended"],
+    actor: User = Depends(require_platform_admin),
+    db: Session = Depends(get_db),
+):
+    tenant, _ = organization_service.admin_get_organization_by_org_id(
+        db, organization_id=organization_id
+    )
+    tenant.status = state
+    record_audit_event(
+        db,
+        tenant_id=tenant.id,
+        actor_user_id=actor.id,
+        action="organization." + state,
+        entity_type="organization",
+        entity_id=organization_id,
+    )
+    db.commit()
+    return {"status": state}
+
+
+@router.patch("/settings")
+def update_settings(
+    accept_requests: bool, actor: User = Depends(require_platform_admin), db: Session = Depends(get_db)
+):
+    config = db.get(PlatformSettings, 1, with_for_update=True)
+    config.accept_requests = accept_requests
+    record_audit_event(
+        db,
+        tenant_id=None,
+        actor_user_id=actor.id,
+        action="platform.settings_changed",
+        entity_type="platform",
+        entity_id="1",
+        details={"accept_requests": accept_requests},
+    )
+    db.commit()
+    return {"accept_requests": accept_requests}
