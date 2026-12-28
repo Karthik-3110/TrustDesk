@@ -15,6 +15,7 @@ from app.db.models import (
     Tenant,
     User,
 )
+from app.services.publishing_service import public_org_filter
 from app.services.storage_service import resolve_storage_path
 
 _STOP_WORDS = {
@@ -28,11 +29,7 @@ _STOP_WORDS = {
 
 
 def _public_org_filter():
-    return and_(
-        Tenant.status == "active",
-        Tenant.public_portal_enabled.is_(True),
-        Tenant.public_discoverable.is_(True),
-    )
+    return public_org_filter()
 
 
 def _public_doc_filter(*, is_authenticated: bool):
@@ -104,7 +101,7 @@ def list_public_organizations(
 
     total = base_q.count()
     offset = max(page - 1, 0) * page_size
-    orgs = base_q.order_by(Tenant.name.asc()).offset(offset).limit(page_size).all()
+    orgs = base_q.order_by(Tenant.name.asc(), Tenant.id.asc()).offset(offset).limit(page_size).all()
 
     counts = dict(db.query(Document.tenant_id, func.count(Document.id))
                   .join(Tenant, Tenant.id == Document.tenant_id)
@@ -115,6 +112,7 @@ def list_public_organizations(
         doc_count = counts.get(org.id, 0)
         items.append(
             {
+                "verification": org.verification,
                 "organization_id": org.organization_id,
                 "name": org.name,
                 "slug": org.slug,
@@ -176,6 +174,7 @@ def get_public_organization_profile(
     )
 
     return {
+        "verification": org.verification,
         "organization_id": org.organization_id,
         "name": org.name,
         "slug": org.slug,
@@ -188,8 +187,7 @@ def get_public_organization_profile(
         "public_contact_email": org.public_contact_email if org.public_contact_enabled else None,
         "published_document_count": int(doc_count),
         "categories": [
-            {"id": str(c.id), "name": c.name, "description": c.description}
-            for c in categories
+            {"id": str(c.id), "name": c.name, "description": c.description} for c in categories
         ],
     }
 
@@ -202,6 +200,7 @@ def _to_public_doc_dict(
 ) -> dict[str, Any]:
     return {
         "document_id": doc.id,
+        "verification": org.verification,
         "organization_id": org.organization_id,
         "organization_name": org.name,
         "organization_slug": org.slug,
@@ -216,8 +215,7 @@ def _to_public_doc_dict(
         "page_count": doc.page_count,
         "version_number": version_number,
         "allow_public_download": doc.allow_public_download,
-        "requires_login": doc.visibility == "public_authenticated"
-        or not org.allow_anonymous_reading,
+        "requires_login": doc.visibility == "public_authenticated" or not org.allow_anonymous_reading,
         "published_at": doc.published_at,
         "updated_at": doc.updated_at,
     }
@@ -249,7 +247,13 @@ def list_public_organization_documents(
     q = (
         db.query(Document, DocumentCategory.name, DocumentVersion.version_number)
         .join(Tenant, Tenant.id == Document.tenant_id)
-        .outerjoin(DocumentCategory, DocumentCategory.id == Document.category_id)
+        .outerjoin(
+            DocumentCategory,
+            and_(
+                DocumentCategory.id == Document.category_id,
+                DocumentCategory.tenant_id == Document.tenant_id,
+            ),
+        )
         .outerjoin(DocumentVersion, DocumentVersion.id == Document.current_version_id)
         .filter(
             Document.tenant_id == org.id,
@@ -302,7 +306,13 @@ def get_public_document(
     row = (
         db.query(Document, Tenant, DocumentCategory.name, DocumentVersion)
         .join(Tenant, Tenant.id == Document.tenant_id)
-        .outerjoin(DocumentCategory, DocumentCategory.id == Document.category_id)
+        .outerjoin(
+            DocumentCategory,
+            and_(
+                DocumentCategory.id == Document.category_id,
+                DocumentCategory.tenant_id == Document.tenant_id,
+            ),
+        )
         .outerjoin(DocumentVersion, DocumentVersion.id == Document.current_version_id)
         .filter(
             Document.id == document_id.strip(),
@@ -434,7 +444,13 @@ def search_public_documents_and_orgs(
     doc_rows = (
         db.query(Document, Tenant, DocumentCategory.name, DocumentVersion.version_number)
         .join(Tenant, Tenant.id == Document.tenant_id)
-        .outerjoin(DocumentCategory, DocumentCategory.id == Document.category_id)
+        .outerjoin(
+            DocumentCategory,
+            and_(
+                DocumentCategory.id == Document.category_id,
+                DocumentCategory.tenant_id == Document.tenant_id,
+            ),
+        )
         .outerjoin(DocumentVersion, DocumentVersion.id == Document.current_version_id)
         .filter(
             _public_doc_filter(is_authenticated=is_auth),
@@ -460,7 +476,13 @@ def search_public_documents_and_orgs(
         .join(Document, Document.id == DocumentChunk.document_id)
         .join(DocumentVersion, DocumentVersion.id == DocumentChunk.version_id)
         .join(Tenant, Tenant.id == Document.tenant_id)
-        .outerjoin(DocumentCategory, DocumentCategory.id == Document.category_id)
+        .outerjoin(
+            DocumentCategory,
+            and_(
+                DocumentCategory.id == Document.category_id,
+                DocumentCategory.tenant_id == Document.tenant_id,
+            ),
+        )
         .filter(
             _public_doc_filter(is_authenticated=is_auth),
             Document.tenant_id == DocumentChunk.tenant_id,
@@ -583,6 +605,7 @@ def answer_public_question(
             {
                 "citation_id": idx,
                 "document_id": doc.id,
+                "verification": org.verification,
                 "organization_id": org.organization_id,
                 "organization_name": org.name,
                 "organization_slug": org.slug,
