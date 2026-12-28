@@ -1,6 +1,12 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { AlertCircle, ArrowLeft, CheckCircle2, Loader2, Mail } from 'lucide-react'
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  Loader2,
+  Mail,
+} from 'lucide-react'
 import { Button } from '../../components/ui/Button'
 import {
   mapFirebaseAuthError,
@@ -34,19 +40,19 @@ export function ForgotPassword() {
   }
 
   return (
-    <section className="mx-auto max-w-md px-4 py-16 sm:px-6">
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-8 shadow-xl shadow-slate-950/50">
+    <section className="mx-auto max-w-md px-4 py-10 sm:px-6">
+      <div className="rounded-md border border-line bg-surface p-5  ">
         {sent ? (
           <div className="text-center">
-            <div className="mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-xl border border-blue-500/30 bg-blue-500/10 text-blue-400">
+            <div className="mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-md border border-teal-500/30 bg-teal-500/10 text-brand">
               <CheckCircle2 className="h-6 w-6" />
             </div>
-            <h1 className="text-2xl font-semibold text-white">
+            <h1 className="text-2xl font-semibold text-ink">
               Check your inbox
             </h1>
-            <p className="mt-2 text-sm text-slate-300">
+            <p className="mt-2 text-sm text-muted">
               If an account exists for{' '}
-              <span className="font-medium text-white">{email.trim()}</span>, a
+              <span className="font-medium text-ink">{email.trim()}</span>, a
               password reset link has been sent.
             </p>
             <div className="mt-6">
@@ -58,16 +64,16 @@ export function ForgotPassword() {
         ) : (
           <>
             <div className="mb-6">
-              <h1 className="text-2xl font-semibold tracking-tight text-white">
+              <h1 className="text-2xl font-semibold tracking-tight text-ink">
                 Reset your password
               </h1>
-              <p className="mt-1.5 text-sm text-slate-400">
+              <p className="mt-1.5 text-sm text-muted">
                 Enter your email address and we&apos;ll send you a reset link.
               </p>
             </div>
 
             {error && (
-              <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
+              <div className="mb-4 flex items-start gap-2.5 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-sm text-danger">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{error}</span>
               </div>
@@ -77,7 +83,7 @@ export function ForgotPassword() {
               <div>
                 <label
                   htmlFor="reset-email"
-                  className="mb-1.5 block text-sm font-medium text-slate-300"
+                  className="mb-1.5 block text-sm font-medium text-muted"
                 >
                   Email address
                 </label>
@@ -89,7 +95,7 @@ export function ForgotPassword() {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@organization.com"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
                 />
               </div>
 
@@ -111,7 +117,7 @@ export function ForgotPassword() {
             <div className="mt-6 text-center">
               <Link
                 to="/login"
-                className="inline-flex items-center gap-1.5 text-sm text-slate-400 hover:text-white transition-colors"
+                className="inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink transition-colors"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 <span>Back to Login</span>

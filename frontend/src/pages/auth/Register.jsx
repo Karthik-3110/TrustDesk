@@ -1,3 +1,4 @@
+import { GoogleIcon } from '../../components/auth/GoogleIcon'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { AlertCircle, CheckCircle2, Loader2, UserPlus } from 'lucide-react'
@@ -9,17 +10,6 @@ import {
   registerWithEmail,
   signInWithGoogle,
 } from '../../services/firebase/firebase'
-
-function GoogleIcon() {
-  return (
-    <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        fill="#EA4335"
-        d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.9-5.4 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.5 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"
-      />
-    </svg>
-  )
-}
 
 export function Register() {
   const { isAuthenticated, syncing } = useAuth()
@@ -88,17 +78,15 @@ export function Register() {
 
   if (verificationSentTo) {
     return (
-      <section className="mx-auto max-w-md px-4 py-16 sm:px-6">
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-8 text-center shadow-xl shadow-slate-950/50">
-          <div className="mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-xl border border-blue-500/30 bg-blue-500/10 text-blue-400">
+      <section className="mx-auto max-w-md px-4 py-10 sm:px-6">
+        <div className="rounded-md border border-line bg-surface p-5 text-center  ">
+          <div className="mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-md border border-teal-500/30 bg-teal-500/10 text-brand">
             <CheckCircle2 className="h-6 w-6" />
           </div>
-          <h1 className="text-2xl font-semibold text-white">
-            Verify your email
-          </h1>
-          <p className="mt-3 text-sm leading-relaxed text-slate-300">
+          <h1 className="text-2xl font-semibold text-ink">Verify your email</h1>
+          <p className="mt-3 text-sm leading-relaxed text-muted">
             We sent a verification link to{' '}
-            <span className="font-medium text-white">{verificationSentTo}</span>.
+            <span className="font-medium text-ink">{verificationSentTo}</span>.
             Please verify your email address before signing in.
           </p>
           <div className="mt-6">
@@ -114,19 +102,19 @@ export function Register() {
   const busy = submitting || googleLoading || syncing
 
   return (
-    <section className="mx-auto max-w-md px-4 py-16 sm:px-6">
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-8 shadow-xl shadow-slate-950/50">
+    <section className="mx-auto max-w-md px-4 py-10 sm:px-6">
+      <div className="rounded-md border border-line bg-surface p-5  ">
         <div className="mb-6">
-          <h1 className="text-2xl font-semibold tracking-tight text-white">
+          <h1 className="text-2xl font-semibold tracking-tight text-ink">
             Create your TrustDesk account
           </h1>
-          <p className="mt-1.5 text-sm text-slate-400">
+          <p className="mt-1.5 text-sm text-muted">
             Get started with Google or your work email.
           </p>
         </div>
 
         {error && (
-          <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
+          <div className="mb-4 flex items-start gap-2.5 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-sm text-danger">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -148,18 +136,18 @@ export function Register() {
         </Button>
 
         <div className="my-6 flex items-center gap-3">
-          <div className="h-px flex-1 bg-slate-800" />
-          <span className="text-xs uppercase tracking-wider text-slate-500">
+          <div className="h-px flex-1 bg-soft" />
+          <span className="text-xs uppercase tracking-wider text-muted">
             or
           </span>
-          <div className="h-px flex-1 bg-slate-800" />
+          <div className="h-px flex-1 bg-soft" />
         </div>
 
         <form onSubmit={handleEmailRegister} className="space-y-4" noValidate>
           <div>
             <label
               htmlFor="register-name"
-              className="mb-1.5 block text-sm font-medium text-slate-300"
+              className="mb-1.5 block text-sm font-medium text-muted"
             >
               Full name
             </label>
@@ -171,14 +159,14 @@ export function Register() {
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
               placeholder="Jane Doe"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
             />
           </div>
 
           <div>
             <label
               htmlFor="register-email"
-              className="mb-1.5 block text-sm font-medium text-slate-300"
+              className="mb-1.5 block text-sm font-medium text-muted"
             >
               Email address
             </label>
@@ -190,14 +178,14 @@ export function Register() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@organization.com"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
             />
           </div>
 
           <div>
             <label
               htmlFor="register-password"
-              className="mb-1.5 block text-sm font-medium text-slate-300"
+              className="mb-1.5 block text-sm font-medium text-muted"
             >
               Password
             </label>
@@ -209,14 +197,14 @@ export function Register() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Minimum 6 characters"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
             />
           </div>
 
           <div>
             <label
               htmlFor="register-confirm-password"
-              className="mb-1.5 block text-sm font-medium text-slate-300"
+              className="mb-1.5 block text-sm font-medium text-muted"
             >
               Confirm password
             </label>
@@ -228,7 +216,7 @@ export function Register() {
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Re-enter your password"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
             />
           </div>
 
@@ -247,11 +235,11 @@ export function Register() {
           </Button>
         </form>
 
-        <p className="mt-6 text-center text-sm text-slate-400">
+        <p className="mt-6 text-center text-sm text-muted">
           Already have an account?{' '}
           <Link
             to="/login"
-            className="font-medium text-blue-400 hover:text-blue-300 transition-colors"
+            className="font-medium text-brand hover:text-brand transition-colors"
           >
             Sign in
           </Link>
