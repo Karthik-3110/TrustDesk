@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 from sqlalchemy import func, or_, text
 
-from app.core.tenant import apply_transaction_tenant_context
+from app.core.tenant import PERMISSIONS, apply_transaction_tenant_context
 from app.db.models import Document, DocumentChunk, DocumentVersion, Membership, Tenant
 from app.services.audit_service import record_audit_event
 from app.services.publishing_service import (
@@ -17,7 +17,7 @@ from app.services.storage_service import compute_sha256, delete_storage_file, sa
 
 
 def can_publish(access):
-    return access.membership is not None and access.membership.role in {"owner", "admin"}
+    return access.membership is not None and "documents.publish" in PERMISSIONS[access.membership.role]
 
 
 def visible_documents(db, access):
@@ -43,7 +43,18 @@ def list_tenant_documents(db, access, section, q, order, page, size):
     elif section == "review":
         query = query.filter(Document.scan_status != "safe")
     elif section == "internal":
-        query = query.filter(Document.origin == "member", Document.visibility == "internal")
+        # Strictly documents intended for internal use (never misclassified public drafts!)
+        query = query.filter(
+            Document.origin == "member",
+            Document.intended_visibility == "internal",
+            Document.publication_status != "published",
+        )
+    elif section == "drafts":
+        query = query.filter(
+            Document.origin == "member",
+            Document.scan_status == "safe",
+            Document.publication_status.in_(["draft", "awaiting_publication", "unpublished"]),
+        )
     elif section == "published":
         query = query.filter(Document.publication_status == "published")
     if q:
@@ -123,10 +134,16 @@ def process_document_upload(
         .with_for_update(read=True)
         .first()
     )
+    if document_id and member and "documents.update" not in PERMISSIONS[member.role]:
+        raise HTTPException(403, "Workspace access has changed.")
     if external:
         if member or not portal_open(tenant):
             raise HTTPException(403, "Submissions are unavailable for this account.")
-    elif not member or (public and member.role not in {"owner", "admin"}):
+    elif (
+        not member
+        or "documents.upload" not in PERMISSIONS[member.role]
+        or (public and "documents.publish" not in PERMISSIONS[member.role])
+    ):
         raise HTTPException(403, "Workspace access has changed.")
     apply_transaction_tenant_context(
         db, tenant_id=tenant_id, organization_id=tenant.organization_id, user_id=user_id
@@ -146,7 +163,9 @@ def process_document_upload(
         if prior:
             saved = db.get(Document, prior.document_id)
             if (
-                prior.checksum_sha256 != checksum
+                not saved
+                or saved.tenant_id != tenant_id
+                or prior.checksum_sha256 != checksum
                 or (saved.origin == "external") != external
                 or (document_id and document_id != saved.id)
             ):
