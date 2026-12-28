@@ -77,7 +77,7 @@ class User(Base):
 
 
 # ==========================================
-# 2. PLATFORM ADMINS
+# 2. PLATFORM ADMINS (INDEPENDENT SINGLETON)
 # ==========================================
 
 class PlatformAdmin(Base):
@@ -86,40 +86,93 @@ class PlatformAdmin(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "role IN ('super_admin')",
-            name="ck_platform_admin_role"
+            "id = 1",
+            name="ck_platform_admin_singleton"
         ),
     )
 
-    id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True),
+    id: Mapped[int] = mapped_column(
+        Integer,
         primary_key=True,
-        default=uuid.uuid4
+        autoincrement=False,
+        default=1,
     )
 
-    user_id: Mapped[str] = mapped_column(
-        String(20),
-        ForeignKey("users.id", ondelete="RESTRICT"),
-        unique=True,
-        nullable=False
-    )
-
-    role: Mapped[str] = mapped_column(
-        String(30),
-        default="super_admin",
-        nullable=False
-    )
-
-    granted_by_user_id: Mapped[str | None] = mapped_column(
-        String(20),
-        ForeignKey("users.id", ondelete="SET NULL"),
-        nullable=True
+    password_hash: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
     )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
-        nullable=False
+        nullable=False,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    last_login_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+
+class PlatformAdminSession(Base):
+
+    __tablename__ = "platform_admin_sessions"
+
+    id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+
+    token_hash: Mapped[str] = mapped_column(
+        String(64),
+        unique=True,
+        nullable=False,
+    )
+
+    csrf_token: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    last_activity_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+    )
+
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    ip_address: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    user_agent: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
     )
 
 
