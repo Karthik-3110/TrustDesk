@@ -33,15 +33,16 @@ class Settings:
             "FIREBASE_SERVICE_ACCOUNT_JSON"
         )
         self.app_env: str = os.getenv("APP_ENV", "development").strip().lower()
-        raw_superadmin_uid = os.getenv("TRUSTDESK_SUPERADMIN_FIREBASE_UID")
-        self.superadmin_firebase_uid: str | None = (
-            raw_superadmin_uid.strip() if raw_superadmin_uid and raw_superadmin_uid.strip() else None
+        raw_setup_key = os.getenv("SUPERADMIN_SETUP_KEY")
+        self.superadmin_setup_key: str | None = (
+            raw_setup_key.strip() if raw_setup_key and raw_setup_key.strip() else None
         )
 
         self.max_upload_files = max(1, min(100, int(os.getenv("MAX_UPLOAD_FILES", "20"))))
         self.upload_concurrency = max(1, min(8, int(os.getenv("UPLOAD_CONCURRENCY", "2"))))
-        self.require_admin_mfa = os.getenv("REQUIRE_ADMIN_MFA", "false").lower() == "true"
-        self.admin_session_seconds = int(os.getenv("ADMIN_SESSION_SECONDS", "3600"))
+        # Temporary non-persistent Super Admin session limits (max 30m, idle 5m)
+        self.admin_session_seconds = min(1800, max(60, int(os.getenv("ADMIN_SESSION_SECONDS", "1800"))))
+        self.admin_idle_seconds = min(300, max(30, int(os.getenv("ADMIN_IDLE_SECONDS", "300"))))
         if self.app_env not in {"test", "development", "production"}:
             raise RuntimeError("Set APP_ENV to development, test or production.")
         if self.app_env != "test" and os.getenv("FIREBASE_AUTH_EMULATOR_HOST"):
@@ -49,8 +50,6 @@ class Settings:
         if self.app_env == "production":
             if not os.getenv("TRUSTDESK_STORAGE_ROOT"):
                 raise RuntimeError("Configure a private persistent TRUSTDESK_STORAGE_ROOT.")
-            if not self.superadmin_firebase_uid:
-                raise RuntimeError("Set TRUSTDESK_SUPERADMIN_FIREBASE_UID before serving production.")
             if any(not origin.startswith("https://") or "*" in origin for origin in self.allowed_origins):
                 raise RuntimeError("Configure explicit HTTPS origins for production.")
 
