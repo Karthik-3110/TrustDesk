@@ -98,10 +98,10 @@ class OrganizationRequestResponse(BaseModel):
 
 
 def serialize_org_request(
-    req: OrganizationRequest, db: Session
+    req: OrganizationRequest, db: Session, org_ids: dict | None = None
 ) -> OrganizationRequestResponse:
-    org_id = None
-    if req.approved_tenant_id:
+    org_id = org_ids.get(req.approved_tenant_id) if org_ids is not None else None
+    if req.approved_tenant_id and org_ids is None:
         tenant = (
             db.query(Tenant.organization_id)
             .filter(Tenant.id == req.approved_tenant_id)
@@ -131,6 +131,12 @@ def serialize_org_request(
         submitted_at=req.submitted_at,
         reviewed_at=req.reviewed_at,
     )
+
+
+def serialize_requests(rows, db):
+    ids = {req.approved_tenant_id for req in rows if req.approved_tenant_id}
+    org_ids = dict(db.query(Tenant.id, Tenant.organization_id).filter(Tenant.id.in_(ids)).all()) if ids else {}
+    return [serialize_org_request(req, db, org_ids) for req in rows]
 
 
 @router.post(
@@ -167,7 +173,7 @@ def list_my_requests_endpoint(
     db: Session = Depends(get_db),
 ) -> list[OrganizationRequestResponse]:
     rows = onboarding_service.list_my_requests(db, user_id=current_user.id)
-    return [serialize_org_request(req, db) for req in rows]
+    return serialize_requests(rows, db)
 
 
 @router.get("/{request_id}", response_model=OrganizationRequestResponse)
