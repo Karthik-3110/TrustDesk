@@ -95,7 +95,7 @@ export function Navbar() {
       }}
     >
       <div className="spread">
-        <BrandLogo to="/organization" />
+        <BrandLogo to="/personal" />
         {theme}
         {toggle}
       </div>
@@ -116,7 +116,9 @@ export function Navbar() {
             ))}
           </select>
         )}
-        <small>Workspace</small>
+        <small>Personal workspace</small>
+        {link('/personal','Overview',UserCircle)}
+        <small>Organization</small>
         {link('/organization', 'Dashboard', LayoutDashboard)}
         {org && link('/organization/documents', 'Documents', Files)}
         {org &&
@@ -134,7 +136,7 @@ export function Navbar() {
         {org &&
           ['owner', 'admin'].includes(org.role) &&
           link('/organization/settings', 'Public settings', Settings2)}
-        {link('/requests', 'Organization requests', Building2)}
+        {link('/requests', 'Applications', Building2)}
         <small>Public library</small>
         {link('/explore', 'Explore organizations', Globe2)}
         {link('/assistant', 'Library assistant', MessagesSquare)}
