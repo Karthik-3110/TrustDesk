@@ -71,7 +71,8 @@ export function RequestOrganizationPage() {
       navigate(`/requests/${created.id}`, { replace: true })
     } catch (err) {
       setError(
-        err?.message || 'Unable to submit organization request. Please try again.'
+        err?.message ||
+          'Unable to submit organization request. Please try again.',
       )
     } finally {
       setSubmitting(false)
@@ -79,27 +80,27 @@ export function RequestOrganizationPage() {
   }
 
   return (
-    <section className="mx-auto max-w-2xl px-4 py-12 sm:px-6 lg:px-8">
+    <section className="mx-auto max-w-2xl px-4 py-8 sm:px-6 lg:px-8">
       <div className="mb-6">
         <Link
           to="/requests"
-          className="inline-flex items-center gap-1.5 text-sm text-slate-400 hover:text-white transition-colors"
+          className="inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink transition-colors"
         >
           <ArrowLeft className="h-4 w-4" />
           <span>My Organization Requests</span>
         </Link>
       </div>
 
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 sm:p-8 shadow-xl shadow-slate-950/50">
+      <div className="rounded-md border border-line bg-surface p-6 sm:p-6  ">
         <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-blue-500/30 bg-blue-600/15 text-blue-400">
+          <div className="flex h-11 w-11 items-center justify-center rounded-md border border-teal-500/30 bg-teal-600/15 text-brand">
             <ClipboardList className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-xl font-semibold tracking-tight text-white">
+            <h1 className="text-xl font-semibold tracking-tight text-ink">
               Request Organization Onboarding
             </h1>
-            <p className="text-sm text-slate-400">
+            <p className="text-sm text-muted">
               Submit your organization for platform administrator review and
               tenant provisioning.
             </p>
@@ -107,7 +108,7 @@ export function RequestOrganizationPage() {
         </div>
 
         {error && (
-          <div className="mb-5 flex items-start gap-2.5 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
+          <div className="mb-5 flex items-start gap-2.5 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-sm text-danger">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -118,9 +119,9 @@ export function RequestOrganizationPage() {
             <div>
               <label
                 htmlFor="req-org-name"
-                className="mb-1.5 block text-sm font-medium text-slate-300"
+                className="mb-1.5 block text-sm font-medium text-muted"
               >
-                Organization Name <span className="text-red-400">*</span>
+                Organization Name <span className="text-danger">*</span>
               </label>
               <input
                 id="req-org-name"
@@ -129,22 +130,22 @@ export function RequestOrganizationPage() {
                 value={organizationName}
                 onChange={(e) => setOrganizationName(e.target.value)}
                 placeholder="ABC Technologies"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
               />
             </div>
 
             <div>
               <label
                 htmlFor="req-org-type"
-                className="mb-1.5 block text-sm font-medium text-slate-300"
+                className="mb-1.5 block text-sm font-medium text-muted"
               >
-                Organization Type <span className="text-red-400">*</span>
+                Organization Type <span className="text-danger">*</span>
               </label>
               <select
                 id="req-org-type"
                 value={organizationType}
                 onChange={(e) => setOrganizationType(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
               >
                 {ORGANIZATION_TYPES.map((type) => (
                   <option key={type} value={type}>
@@ -159,9 +160,9 @@ export function RequestOrganizationPage() {
             <div>
               <label
                 htmlFor="req-official-email"
-                className="mb-1.5 block text-sm font-medium text-slate-300"
+                className="mb-1.5 block text-sm font-medium text-muted"
               >
-                Official Email <span className="text-red-400">*</span>
+                Official Email <span className="text-danger">*</span>
               </label>
               <input
                 id="req-official-email"
@@ -170,14 +171,14 @@ export function RequestOrganizationPage() {
                 value={officialEmail}
                 onChange={(e) => setOfficialEmail(e.target.value)}
                 placeholder="security@abctech.com"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
               />
             </div>
 
             <div>
               <label
                 htmlFor="req-website"
-                className="mb-1.5 block text-sm font-medium text-slate-300"
+                className="mb-1.5 block text-sm font-medium text-muted"
               >
                 Website (optional)
               </label>
@@ -187,7 +188,7 @@ export function RequestOrganizationPage() {
                 value={website}
                 onChange={(e) => setWebsite(e.target.value)}
                 placeholder="https://abctech.com"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
               />
             </div>
           </div>
@@ -196,7 +197,7 @@ export function RequestOrganizationPage() {
             <div>
               <label
                 htmlFor="req-contact-person"
-                className="mb-1.5 block text-sm font-medium text-slate-300"
+                className="mb-1.5 block text-sm font-medium text-muted"
               >
                 Contact Person
               </label>
@@ -205,13 +206,13 @@ export function RequestOrganizationPage() {
                 type="text"
                 value={contactPerson}
                 onChange={(e) => setContactPerson(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
               />
             </div>
             <div>
               <label
                 htmlFor="req-contact-email"
-                className="mb-1.5 block text-sm font-medium text-slate-300"
+                className="mb-1.5 block text-sm font-medium text-muted"
               >
                 Contact Email
               </label>
@@ -220,13 +221,13 @@ export function RequestOrganizationPage() {
                 type="email"
                 value={contactEmail}
                 onChange={(e) => setContactEmail(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
               />
             </div>
             <div>
               <label
                 htmlFor="req-contact-number"
-                className="mb-1.5 block text-sm font-medium text-slate-300"
+                className="mb-1.5 block text-sm font-medium text-muted"
               >
                 Contact Number
               </label>
@@ -236,7 +237,7 @@ export function RequestOrganizationPage() {
                 value={contactNumber}
                 onChange={(e) => setContactNumber(e.target.value)}
                 placeholder="+1 555 0100"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
               />
             </div>
           </div>
@@ -244,9 +245,9 @@ export function RequestOrganizationPage() {
           <div>
             <label
               htmlFor="req-designation"
-              className="mb-1.5 block text-sm font-medium text-slate-300"
+              className="mb-1.5 block text-sm font-medium text-muted"
             >
-              Your Designation <span className="text-red-400">*</span>
+              Your Designation <span className="text-danger">*</span>
             </label>
             <input
               id="req-designation"
@@ -255,14 +256,14 @@ export function RequestOrganizationPage() {
               value={designation}
               onChange={(e) => setDesignation(e.target.value)}
               placeholder="e.g. Head of Compliance"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
             />
           </div>
 
           <div>
             <label
               htmlFor="req-description"
-              className="mb-1.5 block text-sm font-medium text-slate-300"
+              className="mb-1.5 block text-sm font-medium text-muted"
             >
               Organization Description
             </label>
@@ -272,16 +273,16 @@ export function RequestOrganizationPage() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Overview of your organization..."
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
             />
           </div>
 
           <div>
             <label
               htmlFor="req-purpose"
-              className="mb-1.5 block text-sm font-medium text-slate-300"
+              className="mb-1.5 block text-sm font-medium text-muted"
             >
-              Reason for Using TrustDesk <span className="text-red-400">*</span>
+              Reason for Using TrustDesk <span className="text-danger">*</span>
             </label>
             <textarea
               id="req-purpose"
@@ -290,7 +291,7 @@ export function RequestOrganizationPage() {
               value={purpose}
               onChange={(e) => setPurpose(e.target.value)}
               placeholder="Describe how your organization plans to use TrustDesk..."
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className="w-full rounded-md border border-line bg-canvas px-3.5 py-2.5 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
             />
           </div>
 
