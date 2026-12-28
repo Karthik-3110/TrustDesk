@@ -5,7 +5,7 @@ import uuid
 from fastapi import HTTPException, status
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.db.models import Membership, Tenant, User
 from app.services.audit_service import record_audit_event
@@ -13,13 +13,13 @@ from app.services.audit_service import record_audit_event
 logger = logging.getLogger("trustdesk.organizations")
 
 
-def _slugify(value: str) -> str:
+def slugify(value: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
     return slug[:120] or "organization"
 
 
 def _generate_unique_slug(db: Session, name: str) -> str:
-    base = _slugify(name)
+    base = slugify(name)
     candidate = base
     if db.query(Tenant.id).filter(Tenant.slug == candidate).first() is None:
         return candidate
@@ -119,7 +119,7 @@ def create_organization(
             status_code=status.HTTP_409_CONFLICT,
             detail="Organization could not be created due to a conflict.",
         ) from exc
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         db.rollback()
         logger.exception("Database error creating organization")
         raise HTTPException(
@@ -135,6 +135,7 @@ def list_user_organizations(
     try:
         rows = (
             db.query(Tenant, Membership)
+            .options(load_only(Tenant.id, Tenant.organization_id, Tenant.name, Tenant.slug, Tenant.organization_type, Tenant.official_email, Tenant.description, Tenant.website, Tenant.status, Tenant.created_at))
             .join(Membership, Membership.tenant_id == Tenant.id)
             .filter(
                 Membership.user_id == user_id,
@@ -162,7 +163,7 @@ def list_user_organizations(
             (tenant, membership, count_map.get(tenant.id, 1))
             for tenant, membership in rows
         ]
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         logger.exception("Database error listing organizations")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -481,7 +482,7 @@ def admin_list_all_organizations(
         )
         count_map = {tid: int(cnt) for tid, cnt in counts}
         return [(t, count_map.get(t.id, 0)) for t in tenants]
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         logger.exception("Database error listing all organizations")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
