@@ -1,8 +1,8 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, Query, Response, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
@@ -15,6 +15,7 @@ from app.core.tenant import (
 from app.db.database import get_db
 from app.db.models import Document, DocumentCategory, DocumentVersion
 from app.services import document_service, publishing_service
+from app.services.audit_service import record_audit_event
 from app.services.storage_service import resolve_storage_path
 
 router = APIRouter(
@@ -50,6 +51,12 @@ class DocumentScanResponse(BaseModel):
     suspicious_chunks: list[dict[str, Any]]
     created_at: datetime
     scanned_at: datetime | None
+    origin: str
+    intended_visibility: str
+    review_status: str | None
+    archived: bool
+    file_available: bool
+    version_number: int | None = None
     # Publication workflow fields
     publication_status: str = "draft"
     visibility: str = "internal"
@@ -135,9 +142,15 @@ class PublicProfileUpdateRequest(BaseModel):
     slug: str | None = None
 
 
-def _to_document_response(doc: Document) -> DocumentScanResponse:
+def _to_document_response(doc: Document, version_number=None) -> DocumentScanResponse:
     return DocumentScanResponse(
         document_id=doc.id,
+        origin=doc.origin,
+        intended_visibility=doc.intended_visibility,
+        archived=doc.archived,
+        file_available=bool(resolve_storage_path(doc.storage_key)),
+        review_status=doc.review_status,
+        version_number=version_number,
         organization_id=doc.organization_id,
         tenant_id=doc.tenant_id,
         uploaded_by_user_id=doc.uploaded_by_user_id,
@@ -251,8 +264,9 @@ def create_category(
     response_model=DocumentScanResponse,
     status_code=status.HTTP_201_CREATED,
 )
-async def upload_and_scan_document(
+def upload_and_scan_document(
     file: UploadFile = File(...),
+    request_id: UUID | None = Form(None),
     intended_visibility: str = Form(default="internal"),
     public_title: str | None = Form(default=None),
     public_description: str | None = Form(default=None),
@@ -263,15 +277,12 @@ async def upload_and_scan_document(
     access: OrganizationAccess = Depends(require_organization_membership),
     db: Session = Depends(get_db),
 ) -> DocumentScanResponse:
-    parsed_tags = (
-        [t.strip() for t in tags.split(",") if t.strip()]
-        if tags
-        else []
-    )
-    doc = await document_service.process_document_upload(
+    parsed_tags = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
+    doc = document_service.process_document_upload(
         db,
         access=access,
         upload=file,
+        request_id=request_id,
         intended_visibility=intended_visibility,
         public_title=public_title,
         public_description=public_description,
@@ -285,11 +296,18 @@ async def upload_and_scan_document(
 
 @router.get("", response_model=list[DocumentScanResponse])
 def list_organization_documents(
+    response: Response,
+    section: str = Query("all", pattern="^(all|published|internal|external|review|archived)$"),
+    q: str = Query("", max_length=150),
+    order: str = "newest",
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     access: OrganizationAccess = Depends(require_organization_membership),
     db: Session = Depends(get_db),
 ) -> list[DocumentScanResponse]:
-    docs = document_service.list_tenant_documents(db, tenant_id=access.tenant.id)
-    return [_to_document_response(d) for d in docs]
+    docs = document_service.list_tenant_documents(db, access, section, q.strip(), order, page, page_size)
+    response.headers["X-Has-More"] = str(len(docs) > page_size).lower()
+    return [_to_document_response(d, v) for d, v in docs[:page_size]]
 
 
 @router.get("/{document_id}", response_model=DocumentScanResponse)
@@ -298,9 +316,7 @@ def get_organization_document(
     access: OrganizationAccess = Depends(require_organization_membership),
     db: Session = Depends(get_db),
 ) -> DocumentScanResponse:
-    doc = document_service.get_tenant_document(
-        db, tenant_id=access.tenant.id, document_id=document_id
-    )
+    doc = document_service.get_tenant_document(db, access=access, document_id=document_id)
     return _to_document_response(doc)
 
 
@@ -310,9 +326,9 @@ def preview_organization_document(
     access: OrganizationAccess = Depends(require_organization_membership),
     db: Session = Depends(get_db),
 ):
-    doc = document_service.get_tenant_document(
-        db, tenant_id=access.tenant.id, document_id=document_id
-    )
+    doc = document_service.get_tenant_document(db, access=access, document_id=document_id)
+    if doc.scan_status != "safe" or doc.extraction_status != "completed":
+        raise HTTPException(403, "Only successfully screened files can be opened.")
     path = resolve_storage_path(doc.storage_key)
     if path is None:
         raise HTTPException(
@@ -323,7 +339,7 @@ def preview_organization_document(
         path=str(path),
         media_type=doc.content_type or "application/octet-stream",
         filename=doc.filename,
-        headers={"Content-Disposition": f'inline; filename="{doc.filename}"'},
+        content_disposition_type="inline",
     )
 
 
@@ -357,9 +373,7 @@ def mark_organization_document_internal(
     access: OrganizationAccess = Depends(require_organization_publisher),
     db: Session = Depends(get_db),
 ) -> DocumentScanResponse:
-    doc = publishing_service.mark_document_internal(
-        db, access=access, document_id=document_id
-    )
+    doc = publishing_service.mark_document_internal(db, access=access, document_id=document_id)
     return _to_document_response(doc)
 
 
@@ -369,9 +383,7 @@ def unpublish_organization_document(
     access: OrganizationAccess = Depends(require_organization_publisher),
     db: Session = Depends(get_db),
 ) -> DocumentScanResponse:
-    doc = publishing_service.unpublish_document(
-        db, access=access, document_id=document_id
-    )
+    doc = publishing_service.unpublish_document(db, access=access, document_id=document_id)
     return _to_document_response(doc)
 
 
@@ -384,6 +396,7 @@ def update_organization_document_metadata(
 ) -> DocumentScanResponse:
     doc = publishing_service.update_document_metadata(
         db,
+        clear_category="category_id" in payload.model_fields_set and payload.category_id is None,
         access=access,
         document_id=document_id,
         public_title=payload.public_title,
@@ -414,9 +427,7 @@ def list_organization_document_versions(
     access: OrganizationAccess = Depends(require_organization_membership),
     db: Session = Depends(get_db),
 ) -> list[DocumentVersionResponse]:
-    versions = publishing_service.list_document_versions(
-        db, access=access, document_id=document_id
-    )
+    versions = publishing_service.list_document_versions(db, access=access, document_id=document_id)
     return [_to_version_response(v) for v in versions]
 
 
@@ -425,18 +436,20 @@ def list_organization_document_versions(
     response_model=DocumentVersionResponse,
     status_code=status.HTTP_201_CREATED,
 )
-async def upload_organization_document_version(
+def upload_organization_document_version(
     document_id: str,
     file: UploadFile = File(...),
+    request_id: UUID | None = Form(None),
     change_notes: str | None = Form(default=None),
     access: OrganizationAccess = Depends(require_organization_membership),
     db: Session = Depends(get_db),
 ) -> DocumentVersionResponse:
-    ver = await publishing_service.upload_new_version(
+    ver = document_service.process_document_upload(
         db,
         access=access,
         document_id=document_id,
         upload=file,
+        request_id=request_id,
         change_notes=change_notes,
     )
     return _to_version_response(ver)
@@ -515,3 +528,39 @@ def update_org_public_profile_settings(
         "public_discoverable": t.public_discoverable,
         "allow_anonymous_reading": t.allow_anonymous_reading,
     }
+
+
+@router.post("/{document_id}/archive")
+def archive(
+    document_id: str,
+    archived: bool = True,
+    access: OrganizationAccess = Depends(require_organization_publisher),
+    db: Session = Depends(get_db),
+):
+    doc = (
+        db.query(Document)
+        .filter_by(tenant_id=access.tenant.id, id=document_id)
+        .with_for_update()
+        .first()
+    )
+    if not doc:
+        raise HTTPException(404, "Document not found.")
+    doc.archived = archived
+    doc.updated_at = datetime.now(timezone.utc)
+    if archived:
+        if doc.publication_status == "published":
+            doc.publication_status = "unpublished"
+            doc.unpublished_at = doc.updated_at
+        doc.intended_visibility = doc.visibility = "internal"
+        doc.allow_public_download = False
+        db.query(DocumentVersion).filter_by(document_id=doc.id).update({"is_current_published": False})
+    record_audit_event(
+        db,
+        tenant_id=doc.tenant_id,
+        actor_user_id=access.user.id,
+        action="document.archived" if archived else "document.restored",
+        entity_type="document",
+        entity_id=doc.id,
+    )
+    db.commit()
+    return _to_document_response(doc)
