@@ -34,3 +34,10 @@ ml/datasets/**/*.parquet
 
 # Runtime uploaded document storage
 backend/storage/
+
+# Local test and analysis artifacts
+frontend/test-results/
+frontend/playwright-report/
+firebase-debug.log
+.pytest_cache/
+.ruff_cache/
