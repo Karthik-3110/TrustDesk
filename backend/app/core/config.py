@@ -8,7 +8,7 @@ PROJECT_ROOT = BACKEND_DIR.parent
 
 # Load backend/.env first so backend configuration takes precedence,
 # then fall back to root .env for shared variables (e.g. POSTGRES_*).
-load_dotenv(BACKEND_DIR / ".env", override=True)
+load_dotenv(BACKEND_DIR / ".env", override=False)
 load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 
@@ -38,6 +38,22 @@ class Settings:
             raw_superadmin_uid.strip() if raw_superadmin_uid and raw_superadmin_uid.strip() else None
         )
 
+        self.max_upload_files = max(1, min(100, int(os.getenv("MAX_UPLOAD_FILES", "20"))))
+        self.upload_concurrency = max(1, min(8, int(os.getenv("UPLOAD_CONCURRENCY", "2"))))
+        self.require_admin_mfa = os.getenv("REQUIRE_ADMIN_MFA", "false").lower() == "true"
+        self.admin_session_seconds = int(os.getenv("ADMIN_SESSION_SECONDS", "3600"))
+        if self.app_env not in {"test", "development", "production"}:
+            raise RuntimeError("Set APP_ENV to development, test or production.")
+        if self.app_env != "test" and os.getenv("FIREBASE_AUTH_EMULATOR_HOST"):
+            raise RuntimeError("Firebase emulator is permitted only in tests.")
+        if self.app_env == "production":
+            if not os.getenv("TRUSTDESK_STORAGE_ROOT"):
+                raise RuntimeError("Configure a private persistent TRUSTDESK_STORAGE_ROOT.")
+            if not self.superadmin_firebase_uid:
+                raise RuntimeError("Set TRUSTDESK_SUPERADMIN_FIREBASE_UID before serving production.")
+            if any(not origin.startswith("https://") or "*" in origin for origin in self.allowed_origins):
+                raise RuntimeError("Configure explicit HTTPS origins for production.")
+
         # Sentinel ML configuration
         raw_model_path = os.getenv("SENTINEL_MODEL_PATH")
         if raw_model_path and raw_model_path.strip():
@@ -64,6 +80,8 @@ class Settings:
         self.sentinel_active_version: str = (
             os.getenv("SENTINEL_ACTIVE_VERSION", "v2").strip().lower()
         )
+        if self.sentinel_active_version not in {"v1","v2"}:
+            raise RuntimeError("SENTINEL_ACTIVE_VERSION must be v1 or v2.")
         raw_v2_dir = os.getenv("SENTINEL_V2_MODEL_DIR")
         if raw_v2_dir and raw_v2_dir.strip():
             v2_candidate = Path(raw_v2_dir.strip())
