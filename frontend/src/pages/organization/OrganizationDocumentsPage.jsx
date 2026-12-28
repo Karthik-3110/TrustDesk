@@ -47,6 +47,7 @@ export function OrganizationDocumentsPage({ external = false }) {
     all: 'All documents',
     published: 'Published',
     internal: 'Internal',
+    drafts: 'Drafts & blocked',
     review: 'Security review',
     archived: 'Archived',
   }
@@ -125,7 +126,7 @@ export function OrganizationDocumentsPage({ external = false }) {
           </Link>
           <h1>{external ? 'External submissions' : 'Documents'}</h1>
         </div>
-        {!external && (
+        {!external && org.permissions.includes('documents.upload') && (
           <button
             className="btn primary"
             aria-expanded={upload}
@@ -139,7 +140,7 @@ export function OrganizationDocumentsPage({ external = false }) {
           </button>
         )}
       </div>
-      {manager && !external && (
+      {org.permissions.includes('documents.update') && !external && (
         <details>
           <summary className="link cursor-pointer">Add category</summary>
           <form className="tools mt-2" onSubmit={create}>
@@ -155,7 +156,7 @@ export function OrganizationDocumentsPage({ external = false }) {
           </form>
         </details>
       )}
-      {!external && (
+      {!external && org.permissions.includes('documents.upload') && (
         <div hidden={!upload}>
           {mounted ? (
             <DocumentUploadQueue
@@ -314,10 +315,12 @@ export function OrganizationDocumentsPage({ external = false }) {
                   <small>
                     {d.origin === 'external'
                       ? d.review_status
-                      : d.visibility === 'public_authenticated'
-                        ? 'Login required'
-                        : d.visibility === 'public_anonymous'
-                          ? 'Anyone can read'
+                      : d.publication_status === 'published'
+                        ? d.visibility === 'public_authenticated'
+                          ? 'Login required'
+                          : 'Anyone can read'
+                        : d.intended_visibility === 'public' && d.scan_status === 'safe'
+                          ? 'Publication blocked'
                           : d.publication_status === 'internal'
                             ? 'Members only'
                             : 'Private'}
