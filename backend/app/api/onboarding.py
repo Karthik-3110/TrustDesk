@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from app.core.security import get_current_user
 from app.db.database import get_db
 from app.db.models import OrganizationRequest, Tenant, User
-from app.services import onboarding_service
+from app.services import onboarding_service, trust
+from app.db.models import Evidence
 
 router = APIRouter(prefix="/api/organization-requests", tags=["onboarding"])
 
@@ -95,10 +96,18 @@ class OrganizationRequestResponse(BaseModel):
     review_notes: str | None
     submitted_at: datetime
     reviewed_at: datetime | None
+    stage: str
+    application: dict
+    checks: dict
+    history: list
+    evidence: list
+    warnings: list
+    blockers: list = []
+    target_id: str | None
 
 
 def serialize_org_request(
-    req: OrganizationRequest, db: Session, org_ids: dict | None = None
+    req: OrganizationRequest, db: Session, org_ids: dict | None = None, admin=False
 ) -> OrganizationRequestResponse:
     org_id = org_ids.get(req.approved_tenant_id) if org_ids is not None else None
     if req.approved_tenant_id and org_ids is None:
@@ -112,6 +121,23 @@ def serialize_org_request(
 
     return OrganizationRequestResponse(
         id=req.id,
+        stage=req.stage,
+        application=req.application,
+        checks=req.checks,
+        target_id=req.target_id,
+        history=req.history
+        if admin
+        else [{k: v for k, v in h.items() if k != "note"} for h in req.history],
+        evidence=[
+            dict(id=str(e.id), name=e.name, scan=e.scan)
+            for e in db.query(Evidence).filter_by(request_id=req.id)
+        ],
+        warnings=trust.flags(db, req)
+        if req.stage in trust.REVIEW | {"ready", "legacy"} and (admin or req.stage == "ready")
+        else [],
+        blockers=trust.approval_blockers(db, req, notes=req.review_notes)
+        if admin and req.status == "pending" and req.stage in trust.REVIEW | {"legacy"}
+        else [],
         requested_by_user_id=req.requested_by_user_id,
         organization_name=req.organization_name,
         organization_type=req.organization_type,
@@ -127,16 +153,18 @@ def serialize_org_request(
         reviewed_by_user_id=req.reviewed_by_user_id,
         approved_tenant_id=req.approved_tenant_id,
         approved_organization_id=org_id,
-        review_notes=req.review_notes,
+        review_notes=req.review_notes
+        if admin or req.stage in ("rejected", "additional_information_required")
+        else None,
         submitted_at=req.submitted_at,
         reviewed_at=req.reviewed_at,
     )
 
 
-def serialize_requests(rows, db):
+def serialize_requests(rows, db, admin=False):
     ids = {req.approved_tenant_id for req in rows if req.approved_tenant_id}
     org_ids = dict(db.query(Tenant.id, Tenant.organization_id).filter(Tenant.id.in_(ids)).all()) if ids else {}
-    return [serialize_org_request(req, db, org_ids) for req in rows]
+    return [serialize_org_request(req, db, org_ids, admin) for req in rows]
 
 
 @router.post(
