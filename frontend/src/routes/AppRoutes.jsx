@@ -1,3 +1,4 @@
+import {Personal} from '../pages/Workspaces'
 import { lazy, Suspense, useEffect } from 'react'
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { ProtectedRoute } from '../components/auth/ProtectedRoute'
@@ -209,6 +210,7 @@ export function AppRoutes() {
                   path="/requests/:requestId"
                   element={account(<RequestDetailPage />)}
                 />
+                <Route path="/personal" element={account(<Personal/>)}/>
                 <Route path="/organization" element={account(<OrganizationPage />)} />
                 <Route
                   path="/organization/documents"
