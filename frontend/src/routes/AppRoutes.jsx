@@ -1,10 +1,14 @@
-import { lazy, Suspense } from 'react'
-import { Link, Navigate, Route, Routes } from 'react-router-dom'
+import { lazy, Suspense, useEffect } from 'react'
+import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { ProtectedRoute } from '../components/auth/ProtectedRoute'
 import { MainLayout } from '../components/layout/MainLayout'
 import { PendingInvitationsSection } from '../components/common/PendingInvitationsSection'
 import { useAuth } from '../hooks/useAuth'
 import { useOrganization } from '../hooks/useOrganization'
+import {
+  hasSuperAdminToken,
+  revokeSuperAdminKeepalive,
+} from '../services/api/superadmin'
 
 const LandingPage = lazy(() =>
   import('../pages/public/LandingPage').then((module) => ({
@@ -79,19 +83,19 @@ const ProfilePage = lazy(() =>
     default: module.ProfilePage,
   })),
 )
-const AdminPage = lazy(() =>
-  import('../pages/admin/AdminPage').then((module) => ({
-    default: module.AdminPage,
+const SuperAdminEntryPage = lazy(() =>
+  import('../pages/superadmin/SuperAdminEntryPage').then((module) => ({
+    default: module.SuperAdminEntryPage,
+  })),
+)
+const SuperAdminDashboardPage = lazy(() =>
+  import('../pages/superadmin/SuperAdminDashboardPage').then((module) => ({
+    default: module.SuperAdminDashboardPage,
   })),
 )
 const LibraryAssistant = lazy(() =>
   import('../pages/public/LibraryAssistant').then((module) => ({
     default: module.LibraryAssistant,
-  })),
-)
-const OrganizationCreatePage = lazy(() =>
-  import('../pages/organization/OrganizationCreatePage').then((module) => ({
-    default: module.OrganizationCreatePage,
   })),
 )
 const PublicSettings = lazy(() =>
@@ -113,8 +117,17 @@ function Denied() {
 }
 
 export function AppRoutes() {
-  const { user, loading: restoring } = useAuth()
+  const { loading: restoring } = useAuth()
   const { activeOrganization: org, loading } = useOrganization()
+  const { pathname } = useLocation()
+
+  // Immediately clear & revoke temporary Super Admin session when leaving /superadmin*
+  useEffect(() => {
+    if (!pathname.startsWith('/superadmin') && hasSuperAdminToken()) {
+      revokeSuperAdminKeepalive()
+    }
+  }, [pathname])
+
   if (restoring)
     return (
       <p className="page" role="status">
@@ -122,11 +135,6 @@ export function AppRoutes() {
       </p>
     )
   const account = (component) => <ProtectedRoute>{component}</ProtectedRoute>
-  const admin = (component) => (
-    <ProtectedRoute admin>
-      {user?.is_platform_admin ? component : <Denied />}
-    </ProtectedRoute>
-  )
   const workspace = (component, roles) =>
     account(
       loading && !org ? (
@@ -140,93 +148,114 @@ export function AppRoutes() {
       ),
     )
   return (
-    <MainLayout>
-      <Suspense
-        fallback={
-          <p className="page" role="status">
-            Loading…
-          </p>
-        }
-      >
-        <Routes>
-          <Route path="/" element={<LandingPage />} />
-          <Route path="/explore" element={<ExploreOrganizationsPage />} />
-          <Route path="/assistant" element={<LibraryAssistant />} />
-          <Route
-            path="/explore/organizations/:slug"
-            element={<PublicOrganizationPage />}
-          />
-          <Route
-            path="/explore/documents/:documentId"
-            element={<PublicDocumentReaderPage />}
-          />
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
-          <Route path="/forgot-password" element={<ForgotPassword />} />
-          <Route path="/super-admin/login" element={<Login admin />} />
-          <Route path="/super-admin/dashboard" element={admin(<AdminPage />)} />
-          <Route
-            path="/admin"
-            element={<Navigate to="/super-admin/dashboard" replace />}
-          />
-          <Route
-            path="/super-admin/organizations/new"
-            element={admin(<OrganizationCreatePage />)}
-          />
-          <Route path="/profile" element={account(<ProfilePage />)} />
-          <Route path="/requests" element={account(<MyRequestsPage />)} />
-          <Route
-            path="/requests/new"
-            element={account(<RequestOrganizationPage />)}
-          />
-          <Route
-            path="/requests/:requestId"
-            element={account(<RequestDetailPage />)}
-          />
-          <Route path="/organization" element={account(<OrganizationPage />)} />
-          <Route
-            path="/organization/documents"
-            element={workspace(<OrganizationDocumentsPage />)}
-          />
-          <Route
-            path="/organization/submissions"
-            element={workspace(<OrganizationDocumentsPage external />, [
-              'owner',
-              'admin',
-              'reviewer',
-            ])}
-          />
-          <Route
-            path="/organization/settings"
-            element={workspace(<PublicSettings />, ['owner', 'admin'])}
-          />
-          <Route
-            path="/organization/members"
-            element={workspace(<OrganizationMembersPage />)}
-          />
-          <Route
-            path="/invitations"
-            element={account(
-              <section className="page stack">
-                <h1>Invitations</h1>
-                <PendingInvitationsSection />
-              </section>,
-            )}
-          />
-          <Route path="/outsider" element={account(<OutsiderPage />)} />
-          <Route
-            path="*"
-            element={
-              <section className="page stack">
-                <h1>Page not found</h1>
-                <Link to="/" className="btn">
-                  Return home
-                </Link>
-              </section>
-            }
-          />
-        </Routes>
-      </Suspense>
-    </MainLayout>
+    <Suspense
+      fallback={
+        <p className="page" role="status">
+          Loading…
+        </p>
+      }
+    >
+      <Routes>
+        {/* Independent Super Admin routes — rendered completely outside MainLayout */}
+        <Route path="/superadmin" element={<SuperAdminEntryPage />} />
+        <Route
+          path="/superadmin/dashboard"
+          element={<SuperAdminDashboardPage />}
+        />
+        <Route
+          path="/super-admin/login"
+          element={<Navigate to="/superadmin" replace />}
+        />
+        <Route
+          path="/super-admin/dashboard"
+          element={<Navigate to="/superadmin" replace />}
+        />
+        <Route
+          path="/super-admin/organizations/new"
+          element={<Navigate to="/superadmin" replace />}
+        />
+        <Route
+          path="/admin"
+          element={<Navigate to="/superadmin" replace />}
+        />
+
+        {/* Regular TrustDesk application routes */}
+        <Route
+          path="*"
+          element={
+            <MainLayout>
+              <Routes>
+                <Route path="/" element={<LandingPage />} />
+                <Route path="/explore" element={<ExploreOrganizationsPage />} />
+                <Route path="/assistant" element={<LibraryAssistant />} />
+                <Route
+                  path="/explore/organizations/:slug"
+                  element={<PublicOrganizationPage />}
+                />
+                <Route
+                  path="/explore/documents/:documentId"
+                  element={<PublicDocumentReaderPage />}
+                />
+                <Route path="/login" element={<Login />} />
+                <Route path="/register" element={<Register />} />
+                <Route path="/forgot-password" element={<ForgotPassword />} />
+                <Route path="/profile" element={account(<ProfilePage />)} />
+                <Route path="/requests" element={account(<MyRequestsPage />)} />
+                <Route
+                  path="/requests/new"
+                  element={account(<RequestOrganizationPage />)}
+                />
+                <Route
+                  path="/requests/:requestId"
+                  element={account(<RequestDetailPage />)}
+                />
+                <Route path="/organization" element={account(<OrganizationPage />)} />
+                <Route
+                  path="/organization/documents"
+                  element={workspace(<OrganizationDocumentsPage />)}
+                />
+                <Route
+                  path="/organization/submissions"
+                  element={workspace(<OrganizationDocumentsPage external />, [
+                    'owner',
+                    'admin',
+                    'reviewer',
+                  ])}
+                />
+                <Route
+                  path="/organization/settings"
+                  element={workspace(<PublicSettings />, ['owner', 'admin'])}
+                />
+                <Route
+                  path="/organization/members"
+                  element={workspace(<OrganizationMembersPage />)}
+                />
+                <Route
+                  path="/invitations"
+                  element={account(
+                    <section className="page stack">
+                      <h1>Invitations</h1>
+                      <PendingInvitationsSection />
+                    </section>,
+                  )}
+                />
+                <Route path="/outsider" element={account(<OutsiderPage />)} />
+                <Route
+                  path="*"
+                  element={
+                    <section className="page stack">
+                      <h1>Page not found</h1>
+                      <Link to="/" className="btn">
+                        Return home
+                      </Link>
+                    </section>
+                  }
+                />
+              </Routes>
+            </MainLayout>
+          }
+        />
+      </Routes>
+    </Suspense>
   )
 }

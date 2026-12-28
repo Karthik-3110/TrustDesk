@@ -25,7 +25,7 @@ function SessionLoadingSkeleton() {
   )
 }
 
-export function ProtectedRoute({ children, admin }) {
+export function ProtectedRoute({ children }) {
   const {
     firebaseUser,
     loading,
@@ -42,13 +42,7 @@ export function ProtectedRoute({ children, admin }) {
   }
 
   if (firebaseUser && !firebaseUser.emailVerified) {
-    return (
-      <Navigate
-        to={admin ? '/super-admin/login' : '/login'}
-        state={{ from: location }}
-        replace
-      />
-    )
+    return <Navigate to="/login" state={{ from: location }} replace />
   }
 
   if (firebaseUser && syncError) {
@@ -78,13 +72,7 @@ export function ProtectedRoute({ children, admin }) {
   }
 
   if (!isAuthenticated) {
-    return (
-      <Navigate
-        to={admin ? '/super-admin/login' : '/login'}
-        state={{ from: location }}
-        replace
-      />
-    )
+    return <Navigate to="/login" state={{ from: location }} replace />
   }
 
   return children

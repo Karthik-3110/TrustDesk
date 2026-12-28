@@ -14,7 +14,6 @@ import {
   Settings2,
   LayoutDashboard,
   MessagesSquare,
-  ShieldCheck,
   UserCircle,
   Building2,
   Send,
@@ -24,7 +23,7 @@ import { useAuth } from '../../hooks/useAuth'
 import { useOrganization } from '../../hooks/useOrganization'
 
 export function Navbar() {
-  const { user, isAuthenticated, logout } = useAuth()
+  const { isAuthenticated, logout } = useAuth()
   const {
     organizations,
     activeOrganization: org,
@@ -77,7 +76,6 @@ export function Navbar() {
           <nav className={open ? 'opened' : ''}>
             <NavLink to="/explore">Explore organizations</NavLink>
             <NavLink to="/assistant">Library assistant</NavLink>
-            <NavLink to="/super-admin/login">Admin sign in</NavLink>
           </nav>
           <div className="actions">
             {theme}
@@ -142,8 +140,6 @@ export function Navbar() {
         {link('/assistant', 'Library assistant', MessagesSquare)}
         {link('/outsider', 'My submissions', Send)}
         <small>Account</small>
-        {user.is_platform_admin &&
-          link('/super-admin/dashboard', 'Super Admin', ShieldCheck)}
         {link('/profile', 'Profile', UserCircle)}
         <button
           className="navlink"

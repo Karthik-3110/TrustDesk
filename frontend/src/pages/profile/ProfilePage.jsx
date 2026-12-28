@@ -16,7 +16,6 @@ import {
 import { useNavigate } from 'react-router-dom'
 import { PendingInvitationsSection } from '../../components/common/PendingInvitationsSection'
 import { Button } from '../../components/ui/Button'
-import { AuthenticatorSetup } from '../../components/auth/AuthenticatorSetup'
 import { useAuth } from '../../hooks/useAuth'
 
 function formatProvider(provider) {
@@ -308,7 +307,6 @@ export function ProfilePage() {
         </dl>
       </div>
 
-      {user.is_platform_admin && <AuthenticatorSetup user={firebaseUser} />}
       <PendingInvitationsSection />
     </section>
   )

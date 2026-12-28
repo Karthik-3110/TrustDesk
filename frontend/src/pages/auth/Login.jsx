@@ -13,7 +13,7 @@ import {
   signInWithGoogle,
 } from '../../services/firebase/firebase'
 
-export function Login({ admin = false }) {
+export function Login() {
   const {
     firebaseUser,
     isAuthenticated,
@@ -24,9 +24,7 @@ export function Login({ admin = false }) {
   } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
-  const redirectTo = admin
-    ? '/super-admin/dashboard'
-    : location.state?.from?.pathname || '/organization'
+  const redirectTo = location.state?.from?.pathname || '/organization'
   const [resolver, setResolver] = useState(null)
   const [code, setCode] = useState('')
   function handleAuthError(err) {
@@ -133,12 +131,10 @@ export function Login({ admin = false }) {
       <div className="rounded-md border border-line bg-surface p-5  ">
         <div className="mb-6">
           <h1 className="text-2xl font-semibold tracking-tight text-ink">
-            {admin ? 'Super Admin sign in' : 'Sign in to TrustDesk'}
+            Sign in to TrustDesk
           </h1>
           <p className="mt-1.5 text-sm text-muted">
-            {admin
-              ? 'Use your administrator email and password.'
-              : 'Access your documents and invitations.'}
+            Access your documents and invitations.
           </p>
         </div>
 
@@ -232,32 +228,28 @@ export function Login({ admin = false }) {
           </form>
         ) : (
           <>
-            {!admin && (
-              <>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="w-full"
-                  onClick={handleGoogleLogin}
-                  disabled={busy}
-                >
-                  {googleLoading ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <GoogleIcon />
-                  )}
-                  <span>Continue with Google</span>
-                </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              onClick={handleGoogleLogin}
+              disabled={busy}
+            >
+              {googleLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <GoogleIcon />
+              )}
+              <span>Continue with Google</span>
+            </Button>
 
-                <div className="my-6 flex items-center gap-3">
-                  <div className="h-px flex-1 bg-soft" />
-                  <span className="text-xs uppercase tracking-wider text-muted">
-                    or
-                  </span>
-                  <div className="h-px flex-1 bg-soft" />
-                </div>
-              </>
-            )}
+            <div className="my-6 flex items-center gap-3">
+              <div className="h-px flex-1 bg-soft" />
+              <span className="text-xs uppercase tracking-wider text-muted">
+                or
+              </span>
+              <div className="h-px flex-1 bg-soft" />
+            </div>
             <form onSubmit={handleEmailLogin} className="space-y-4" noValidate>
               <div>
                 <label
@@ -320,17 +312,15 @@ export function Login({ admin = false }) {
               </Button>
             </form>
 
-            {!admin && (
-              <p className="mt-6 text-center text-sm text-muted">
-                Don&apos;t have an account?{' '}
-                <Link
-                  to="/register"
-                  className="font-medium text-brand hover:text-brand transition-colors"
-                >
-                  Create one
-                </Link>
-              </p>
-            )}
+            <p className="mt-6 text-center text-sm text-muted">
+              Don&apos;t have an account?{' '}
+              <Link
+                to="/register"
+                className="font-medium text-brand hover:text-brand transition-colors"
+              >
+                Create one
+              </Link>
+            </p>
           </>
         )}
       </div>
