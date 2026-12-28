@@ -1,3 +1,4 @@
+from trust_helpers import admin_headers
 import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -7,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from app.db.database import SessionLocal
-from app.db.models import AuditLog, Membership, PlatformAdmin, Tenant, User
+from app.db.models import AuditLog, Membership, Tenant, User
 from app.main import app
 
 client = TestClient(app)
@@ -44,11 +45,6 @@ def _cleanup(tenant_ids: list[str], user_uids: list[str]) -> None:
                 synchronize_session=False
             )
         if user_uids:
-            db.query(PlatformAdmin).filter(
-                PlatformAdmin.user_id.in_(
-                    db.query(User.id).filter(User.firebase_uid.in_(user_uids))
-                )
-            ).delete(synchronize_session=False)
             db.query(User).filter(User.firebase_uid.in_(user_uids)).delete(
                 synchronize_session=False
             )
@@ -92,12 +88,7 @@ def test_organization_foundation_and_tenant_isolation():
     admin_u = _create_verified_user("org_adm")
     created_tenant_ids: list[str] = []
 
-    db = SessionLocal()
-    try:
-        db.add(PlatformAdmin(user_id=admin_u["id"], role="super_admin"))
-        db.commit()
-    finally:
-        db.close()
+    platform = admin_headers(client)
 
     def fake_verify(token: str) -> dict:
         uid = token.removeprefix("token-")
@@ -112,7 +103,7 @@ def test_organization_foundation_and_tenant_isolation():
         with patch("app.core.security.verify_firebase_id_token", side_effect=fake_verify):
             headers_a = {"Authorization": f"Bearer token-{user_a['firebase_uid']}"}
             headers_b = {"Authorization": f"Bearer token-{user_b['firebase_uid']}"}
-            headers_adm = {"Authorization": f"Bearer token-{admin_u['firebase_uid']}"}
+            headers_adm = platform
 
             # Normal user cannot create organization directly
             assert (
@@ -121,7 +112,7 @@ def test_organization_foundation_and_tenant_isolation():
                     json={"name": "Direct Org"},
                     headers=headers_a,
                 ).status_code
-                == 403
+                == 401
             )
 
             # Validation rejects empty name and bad website
@@ -147,6 +138,7 @@ def test_organization_foundation_and_tenant_isolation():
             res_a = client.post(
                 "/api/organizations",
                 json={
+                    "official_email": user_a["email"],
                     "name": org_a_name,
                     "description": "Primary tenant A",
                     "website": "https://abctech.example.com",
@@ -168,7 +160,7 @@ def test_organization_foundation_and_tenant_isolation():
             assert (
                 client.post(
                     "/api/organizations",
-                    json={"name": org_a_name},
+                    json={"official_email": user_a["email"], "name": org_a_name},
                     headers=headers_adm,
                 ).status_code
                 == 409
@@ -179,6 +171,7 @@ def test_organization_foundation_and_tenant_isolation():
             res_b = client.post(
                 "/api/organizations",
                 json={
+                    "official_email": user_b["email"],
                     "name": org_b_name,
                     "description": "Primary tenant B",
                     "organization_type": "Startup",
@@ -192,24 +185,6 @@ def test_organization_foundation_and_tenant_isolation():
             assert re.match(r"^T\d{3,}$", org_b["tenant_id"]), org_b["tenant_id"]
             assert org_b["organization_id"] != org_a["organization_id"]
             assert org_b["tenant_id"] != org_a["tenant_id"]
-
-            # Assign User A as owner of Org A and User B as owner of Org B via Admin API
-            assert (
-                client.post(
-                    f"/api/admin/organizations/{org_a['organization_id']}/members",
-                    json={"user_id": user_a["id"], "role": "owner"},
-                    headers=headers_adm,
-                ).status_code
-                == 201
-            )
-            assert (
-                client.post(
-                    f"/api/admin/organizations/{org_b['organization_id']}/members",
-                    json={"user_id": user_b["id"], "role": "owner"},
-                    headers=headers_adm,
-                ).status_code
-                == 201
-            )
 
             # List isolation
             list_a = client.get("/api/organizations", headers=headers_a).json()
@@ -252,7 +227,7 @@ def test_organization_foundation_and_tenant_isolation():
             assert client.get(f"/api/organizations/{org_a['organization_id']}", headers=headers_b).status_code == 200
             members_res = client.get(f"/api/organizations/{org_a['organization_id']}/members", headers=headers_b)
             assert members_res.status_code == 200
-            assert len(members_res.json()) == 3
+            assert {m["user_id"] for m in members_res.json()} == {user_a["id"], user_b["id"]}
             assert (
                 client.patch(
                     f"/api/organizations/{org_a['organization_id']}",
@@ -294,12 +269,7 @@ def test_concurrent_organization_creation_generates_unique_o_and_t_ids():
     admin_u = _create_verified_user("conc_org_adm")
     created_tenant_ids: list[str] = []
 
-    db = SessionLocal()
-    try:
-        db.add(PlatformAdmin(user_id=admin_u["id"], role="super_admin"))
-        db.commit()
-    finally:
-        db.close()
+    platform = admin_headers(client)
 
     def fake_verify(token: str) -> dict:
         uid = token.removeprefix("token-")
@@ -313,8 +283,11 @@ def test_concurrent_organization_creation_generates_unique_o_and_t_ids():
     def create_one(idx: int) -> dict:
         res = client.post(
             "/api/organizations",
-            json={"name": f"Concurrent Org {idx} {uuid.uuid4().hex[:6]}"},
-            headers={"Authorization": f"Bearer token-{admin_u['firebase_uid']}"},
+            json={
+                "official_email": admin_u["email"],
+                "name": f"Concurrent Org {idx} {uuid.uuid4().hex[:6]}",
+            },
+            headers=platform,
         )
         assert res.status_code == 201, res.text
         return res.json()
