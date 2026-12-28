@@ -125,14 +125,7 @@ def get_current_user(
     db: Session = Depends(get_db),
 ) -> User:
     """Resolve the verified Firebase identity to an active PostgreSQL User record."""
-    try:
-        user = db.query(User).filter(User.firebase_uid == claims.uid).first()
-    except SQLAlchemyError as exc:
-        logger.error("Database unavailable while loading user profile: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while loading user profile.",
-        ) from exc
+    user = db.query(User).filter(User.firebase_uid == claims.uid).first()
 
     if user is None:
         raise HTTPException(
@@ -140,6 +133,8 @@ def get_current_user(
             detail="Synchronized user profile not found.",
         )
 
+    if user.email.lower() != claims.email.lower():
+        raise HTTPException(403, "Sync your verified email before continuing.")
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -173,5 +168,7 @@ def get_optional_current_user(
         if user is None or not user.is_active:
             return None
         return user
+    except SQLAlchemyError:
+        raise
     except Exception:
         return None
