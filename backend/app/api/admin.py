@@ -37,6 +37,7 @@ class AdminOrganizationSummary(BaseModel):
     website: str | None
     description: str | None
     status: str
+    verification: str
     member_count: int
     created_at: datetime
 
@@ -67,7 +68,7 @@ def admin_list_requests_endpoint(
     db: Session = Depends(get_db),
 ) -> list[OrganizationRequestResponse]:
     rows = onboarding_service.admin_list_requests(db, status_filter=status)
-    return serialize_requests(rows, db)
+    return serialize_requests(rows, db, admin=True)
 
 
 @router.get(
@@ -79,7 +80,7 @@ def admin_get_request_endpoint(
     db: Session = Depends(get_db),
 ) -> OrganizationRequestResponse:
     req = onboarding_service.admin_get_request(db, request_id=request_id)
-    return serialize_org_request(req, db)
+    return serialize_org_request(req, db, admin=True)
 
 
 @router.post(
@@ -97,7 +98,7 @@ def admin_approve_request_endpoint(
         admin_user=None,
         review_notes=payload.review_notes if payload else None,
     )
-    return serialize_org_request(req, db)
+    return serialize_org_request(req, db, admin=True)
 
 
 @router.post(
@@ -115,7 +116,7 @@ def admin_reject_request_endpoint(
         admin_user=None,
         review_notes=payload.review_notes if payload else None,
     )
-    return serialize_org_request(req, db)
+    return serialize_org_request(req, db, admin=True)
 
 
 @router.get("/users", response_model=list[AdminUserSummary])
@@ -150,6 +151,7 @@ def admin_list_organizations_endpoint(
             website=t.website,
             description=t.description,
             status=t.status,
+            verification=t.verification,
             member_count=count,
             created_at=t.created_at,
         )
@@ -176,6 +178,7 @@ def admin_get_organization_endpoint(
         website=t.website,
         description=t.description,
         status=t.status,
+        verification=t.verification,
         member_count=count,
         created_at=t.created_at,
     )
@@ -228,7 +231,7 @@ def admin_add_organization_member_endpoint(
         email=user.email,
         role=membership.role,
         status=membership.status,
-        joined_at=membership.joined_at,
+        joined_at=membership.created_at,
     )
 
 
@@ -282,7 +285,14 @@ def overview(db: Session = Depends(get_db)):
     return {
         "accept_requests": db.get(PlatformSettings, 1).accept_requests,
         "organizations": db.query(Tenant).count(),
-        "pending": db.query(OrganizationRequest).filter_by(status="pending").count(),
+        "pending": db.query(OrganizationRequest)
+        .filter(
+            OrganizationRequest.stage.in_(
+                ["legal_review_pending", "authorization_review_pending", "under_review", "legacy"]
+            ),
+            OrganizationRequest.status == "pending",
+        )
+        .count(),
         "users": db.query(User).count(),
         "screening": dict(
             db.query(Document.scan_status, func.count(Document.id)).group_by(Document.scan_status).all()
@@ -311,6 +321,11 @@ def activity(page: int = Query(1, ge=1), security: bool = False, db: Session = D
                 [
                     "document.scanned",
                     "organization.suspended",
+                    "organization.revoked",
+                    "ownership.transferred",
+                    "application.email_failed",
+                    "application.domain_failed",
+                    "report.impersonation",
                     "membership.removed",
                     "membership.role_changed",
                     "superadmin.initialized",
@@ -332,12 +347,14 @@ def activity(page: int = Query(1, ge=1), security: bool = False, db: Session = D
 @router.patch("/organizations/{organization_id}/status")
 def change_status(
     organization_id: str,
-    state: Literal["active", "suspended"],
+    state: Literal["active", "suspended", "revoked"],
     db: Session = Depends(get_db),
 ):
     tenant, _ = organization_service.admin_get_organization_by_org_id(
         db, organization_id=organization_id
     )
+    if state == "revoked":
+        tenant.verification = "revoked"
     tenant.status = state
     record_audit_event(
         db,
@@ -350,6 +367,40 @@ def change_status(
     )
     db.commit()
     return {"status": state}
+
+
+@router.post("/organizations/{organization_id}/verify")
+def manually_verify_organization(
+    organization_id: str,
+    db: Session = Depends(get_db),
+):
+    tenant, _ = organization_service.admin_get_organization_by_org_id(
+        db, organization_id=organization_id
+    )
+    if tenant.status == "revoked":
+        from fastapi import HTTPException
+        raise HTTPException(409, "Revoked organizations cannot be verified.")
+    tenant.verification = "verified"
+    tenant.status = "active"
+    record_audit_event(
+        db,
+        tenant_id=tenant.id,
+        actor_user_id=None,
+        action="organization.manually_verified",
+        entity_type="organization",
+        entity_id=organization_id,
+        details={
+            "actor": "superadmin",
+            "verification_method": "SUPERADMIN_MANUAL",
+            "verification_status": "VERIFIED",
+        },
+    )
+    db.commit()
+    return {
+        "organization_id": tenant.organization_id,
+        "status": tenant.status,
+        "verification": tenant.verification,
+    }
 
 
 @router.patch("/settings")
