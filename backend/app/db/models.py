@@ -181,14 +181,12 @@ class PlatformAdminSession(Base):
 # ==========================================
 
 class Tenant(Base):
+    verification: Mapped[str] = mapped_column(String(30), server_default="legacy")
 
     __tablename__ = "tenants"
 
     __table_args__ = (
-        CheckConstraint(
-            "status IN ('active', 'suspended')",
-            name="ck_tenant_status"
-        ),
+        CheckConstraint("status IN ('active', 'suspended', 'revoked')", name="ck_tenant_status"),
     )
 
     id: Mapped[str] = mapped_column(
@@ -301,13 +299,21 @@ class Tenant(Base):
 # ==========================================
 
 class OrganizationRequest(Base):
+    stage: Mapped[str] = mapped_column(String(50), server_default="legacy", index=True)
+    application: Mapped[dict] = mapped_column(JSONB, server_default="{}")
+    checks: Mapped[dict] = mapped_column(JSONB, server_default="{}")
+    history: Mapped[list] = mapped_column(JSONB, server_default="[]")
+    target_id: Mapped[str | None] = mapped_column(ForeignKey("tenants.id"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
     __tablename__ = "organization_requests"
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('pending', 'approved', 'rejected')",
-            name="ck_organization_request_status"
+            "status IN ('pending', 'approved', 'rejected', 'withdrawn')",
+            name="ck_organization_request_status",
         ),
     )
 
@@ -422,21 +428,12 @@ class Membership(Base):
     __tablename__ = "memberships"
 
     __table_args__ = (
-        UniqueConstraint(
-            "tenant_id",
-            "user_id",
-            name="uq_membership_tenant_user"
-        ),
-
+        UniqueConstraint("tenant_id", "user_id", name="uq_membership_tenant_user"),
         CheckConstraint(
-            "role IN ('owner', 'admin', 'reviewer', 'member')",
-            name="ck_membership_role"
+            "role IN ('owner', 'admin', 'reviewer', 'member', 'document_manager', 'publisher')",
+            name="ck_membership_role",
         ),
-
-        CheckConstraint(
-            "status IN ('active', 'suspended')",
-            name="ck_membership_status"
-        ),
+        CheckConstraint("status IN ('active', 'suspended')", name="ck_membership_status"),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -485,13 +482,12 @@ class Invitation(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "role IN ('admin', 'reviewer', 'member')",
-            name="ck_invitation_role"
+            "role IN ('admin', 'reviewer', 'member', 'document_manager', 'publisher')",
+            name="ck_invitation_role",
         ),
-
         CheckConstraint(
             "status IN ('pending', 'accepted', 'rejected', 'expired', 'revoked')",
-            name="ck_invitation_status"
+            name="ck_invitation_status",
         ),
     )
 
@@ -517,10 +513,8 @@ class Invitation(Base):
         nullable=False
     )
 
-    invited_by_user_id: Mapped[str] = mapped_column(
-        String(20),
-        ForeignKey("users.id", ondelete="RESTRICT"),
-        nullable=False
+    invited_by_user_id: Mapped[str | None] = mapped_column(
+        String(20), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
     )
 
     token_hash: Mapped[str] = mapped_column(
@@ -632,6 +626,11 @@ class Document(Base):
     review_status: Mapped[str | None] = mapped_column(String(16))
 
     __table_args__ = (
+        CheckConstraint(
+            "origin = 'member' OR (origin = 'external' AND intended_visibility = 'internal' "
+            "AND visibility = 'internal' AND publication_status <> 'published')",
+            name="ck_external_private",
+        ),
         CheckConstraint(
             "extraction_status IN ('completed', 'empty', 'failed', 'password_protected')",
             name="ck_document_extraction_status"
@@ -1133,6 +1132,7 @@ class DocumentChunk(Base):
         server_default=func.now(),
         nullable=False
     )
+Index("ix_platform_admin_sessions_token_hash", PlatformAdminSession.token_hash, unique=True)
 Index("ix_docs_workspace", Document.tenant_id, Document.archived, Document.created_at)
 Index("ix_docs_submitter", Document.uploaded_by_user_id, Document.origin)
 Index("ix_member_access", Membership.user_id, Membership.status)
@@ -1156,3 +1156,44 @@ class PlatformSettings(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     accept_requests: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+
+
+class Challenge(Base):
+    __tablename__ = "trust_challenges"
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    request_id: Mapped[UUID] = mapped_column(ForeignKey("organization_requests.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(10))
+    recipient: Mapped[str] = mapped_column(String(320), index=True)
+    digest: Mapped[str] = mapped_column(String(64))
+    attempts: Mapped[int] = mapped_column(default=0)
+    used: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Evidence(Base):
+    __tablename__ = "trust_evidence"
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    request_id: Mapped[UUID] = mapped_column(ForeignKey("organization_requests.id"), index=True)
+    name: Mapped[str] = mapped_column(String(240))
+    scan: Mapped[str] = mapped_column(String(30))
+    storage_key: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OrganizationReport(Base):
+    __tablename__ = "organization_reports"
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    kind: Mapped[str] = mapped_column(String(30))
+    message: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    message: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
