@@ -23,7 +23,7 @@ export function hasSuperAdminToken() {
 // - Uses `X-SuperAdmin-Token` header held strictly in React/JS memory
 // - Zero cookies (`withCredentials: false`)
 // - Zero Firebase Authorization Bearer tokens
-const superAdminApi = axios.create({
+export const superAdminApi = axios.create({
   baseURL: BASE_URL,
   withCredentials: false,
   headers: {
@@ -172,6 +172,13 @@ export async function saUpdateOrganizationStatus(organizationId, state) {
     `/api/admin/organizations/${organizationId}/status`,
     null,
     { params: { state } },
+  )
+  return data
+}
+
+export async function saVerifyOrganization(organizationId) {
+  const { data } = await superAdminApi.post(
+    `/api/admin/organizations/${organizationId}/verify`,
   )
   return data
 }
