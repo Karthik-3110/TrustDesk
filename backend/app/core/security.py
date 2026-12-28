@@ -1,4 +1,5 @@
 import logging
+import time
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, status
@@ -15,6 +16,7 @@ from app.core.firebase import (
 )
 from app.db.database import get_db
 from app.db.models import PlatformAdmin, User
+from app.services.audit_service import record_audit_event
 
 logger = logging.getLogger("trustdesk.security")
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -28,6 +30,8 @@ class FirebaseClaims:
     name: str | None = None
     picture: str | None = None
     auth_provider: str | None = None
+    authenticated_at: int = 0
+    second_factor: str | None = None
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -55,7 +59,7 @@ def get_firebase_claims(
         logger.error("Firebase verification unavailable: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
+            detail="Sign-in verification is unavailable. Please try again later.",
         ) from exc
     except firebase_auth.ExpiredIdTokenError as exc:
         logger.info("Rejected expired Firebase ID token.")
@@ -96,6 +100,8 @@ def get_firebase_claims(
 
     return FirebaseClaims(
         uid=str(uid),
+        authenticated_at=int(decoded.get("auth_time", 0)),
+        second_factor=(firebase_info or {}).get("sign_in_second_factor"),
         email=str(email).strip().lower(),
         email_verified=email_verified,
         name=str(name).strip() if name else None,
@@ -202,11 +208,15 @@ def is_user_platform_admin(db: Session, user: User) -> bool:
 
 
 def require_platform_admin(
+    claims: FirebaseClaims = Depends(get_verified_firebase_claims),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> User:
     """Restrict access strictly to the designated Super Admin."""
     if not is_user_platform_admin(db, current_user):
+        record_audit_event(db, tenant_id=None, actor_user_id=current_user.id, action="admin.denied",
+                           entity_type="user", entity_id=current_user.id)
+        db.commit()
         logger.warning(
             "Blocked unauthorized platform-admin access attempt by user=%s.",
             current_user.id,
@@ -215,4 +225,8 @@ def require_platform_admin(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Platform administrator privileges are required.",
         )
+    if settings.app_env == "production" and time.time() - claims.authenticated_at > settings.admin_session_seconds:
+        raise _unauthorized("Your administrator session expired. Sign in again.")
+    if settings.require_admin_mfa and not claims.second_factor:
+        raise HTTPException(403, "Enroll an authenticator in Profile and sign in again.")
     return current_user
