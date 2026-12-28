@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.core.tenant import OrganizationAccess
 from app.db.models import Invitation, Membership, Tenant, User
@@ -146,7 +146,7 @@ def list_organization_invitations(
         if changed:
             db.commit()
         return invitations
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         db.rollback()
         logger.exception("Database error listing invitations")
         raise HTTPException(
@@ -218,6 +218,7 @@ def list_my_pending_invitations(
     try:
         rows = (
             db.query(Invitation, Tenant, User)
+            .options(load_only(Tenant.id, Tenant.organization_id, Tenant.name))
             .join(Tenant, Tenant.id == Invitation.tenant_id)
             .join(User, User.id == Invitation.invited_by_user_id)
             .filter(
@@ -239,7 +240,7 @@ def list_my_pending_invitations(
         if expired_any:
             db.commit()
         return active_rows
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         db.rollback()
         logger.exception("Database error loading user invitations")
         raise HTTPException(
