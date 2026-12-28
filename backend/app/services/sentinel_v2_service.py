@@ -63,6 +63,8 @@ class SentinelV2Service:
         """Load the DistilBERT model and tokenizer once during FastAPI startup."""
         target_dir = (model_dir or settings.sentinel_v2_model_dir).resolve()
         with self._lock:
+            if self.is_loaded and self._model_dir == target_dir:
+                return
             self._model_dir = target_dir
             self._model = None
             self._tokenizer = None
@@ -137,7 +139,7 @@ class SentinelV2Service:
         return re.sub(r"\s+", " ", text).strip()
 
     def predict_text(self, text: str) -> SentinelV2Prediction:
-        """Run DistilBERT inference on a single text chunk under torch.no_grad()."""
+        """Run DistilBERT inference on a single text chunk under torch.inference_mode()."""
         if not self.is_loaded or self._torch is None:
             raise SentinelV2ModelError(
                 self._load_error or "Sentinel V2 model is not loaded."
@@ -158,26 +160,15 @@ class SentinelV2Service:
 
         max_len = settings.sentinel_v2_max_length
         try:
-            # Measure true token length before truncation so truncation is never silent.
-            raw_ids = self._tokenizer(
-                cleaned,
-                add_special_tokens=True,
-                truncation=False,
-                padding=False,
-            )["input_ids"]
-            raw_token_count = len(raw_ids)
+            encoded = self._tokenizer(cleaned, truncation=False, return_tensors="pt")
+            raw_token_count = encoded["input_ids"].shape[-1]
             was_truncated = raw_token_count > max_len
+            if was_truncated:
+                # Retain the tokenizer's special-token semantics for long inputs.
+                encoded = self._tokenizer(cleaned, truncation=True, max_length=max_len, return_tensors="pt")
+            inputs = {k: v.to(self._device) for k, v in encoded.items()}
 
-            inputs = self._tokenizer(
-                cleaned,
-                truncation=True,
-                max_length=max_len,
-                padding=True,
-                return_tensors="pt",
-            )
-            inputs = {k: v.to(self._device) for k, v in inputs.items()}
-
-            with self._torch.no_grad():
+            with self._torch.inference_mode():
                 outputs = self._model(**inputs)
                 probs = self._torch.softmax(outputs.logits, dim=-1)[0]
 
