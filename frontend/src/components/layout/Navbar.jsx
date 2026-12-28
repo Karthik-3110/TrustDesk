@@ -1,108 +1,161 @@
-import { Building2, ClipboardList, Globe, LogOut, ShieldCheck, UserCheck } from 'lucide-react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useState, useEffect } from 'react'
+import { NavLink, useLocation } from 'react-router-dom'
+import {
+  Menu,
+  X,
+  LogOut,
+  Moon,
+  Sun,
+  Files,
+  Inbox,
+  Globe2,
+  Mail,
+  Users,
+  Settings2,
+  LayoutDashboard,
+  MessagesSquare,
+  ShieldCheck,
+  UserCircle,
+  Building2,
+  Send,
+} from 'lucide-react'
+import { BrandLogo } from '../common/BrandLogo'
 import { useAuth } from '../../hooks/useAuth'
 import { useOrganization } from '../../hooks/useOrganization'
-import { BrandLogo } from '../common/BrandLogo'
-import { Button } from '../ui/Button'
 
 export function Navbar() {
-  const { user, firebaseUser, isAuthenticated, logout } = useAuth()
-  const { activeOrganization, pendingInvitations } = useOrganization()
-  const navigate = useNavigate()
-
-  async function handleLogout() {
-    await logout()
-    navigate('/login', { replace: true })
-  }
-
+  const { user, isAuthenticated, logout } = useAuth()
+  const {
+    organizations,
+    activeOrganization: org,
+    selectOrganization,
+    pendingInvitations,
+  } = useOrganization()
+  const [open, setOpen] = useState(false)
+  const [dark, setDark] = useState(
+    () => localStorage.getItem('td-theme') === 'dark',
+  )
+  const location = useLocation()
+  useEffect(() => {
+    setOpen(false)
+  }, [location])
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    localStorage.setItem('td-theme', dark ? 'dark' : 'light')
+  }, [dark])
+  const theme = (
+    <button
+      className="icon"
+      aria-label={dark ? 'Light mode' : 'Dark mode'}
+      onClick={() => setDark(!dark)}
+    >
+      {dark ? <Sun /> : <Moon />}
+    </button>
+  )
+  const toggle = (
+    <button
+      className="icon toggle"
+      aria-expanded={open}
+      aria-label="Navigation"
+      onClick={() => setOpen(!open)}
+    >
+      {open ? <X /> : <Menu />}
+    </button>
+  )
+  const link = (path, label, Icon) => (
+    <NavLink to={path} end className="navlink">
+      <Icon />
+      {label}
+    </NavLink>
+  )
+  if (!isAuthenticated)
+    return (
+      <header className="top">
+        <div className="top-inner">
+          <BrandLogo />
+          {toggle}
+          <nav className={open ? 'opened' : ''}>
+            <NavLink to="/explore">Explore organizations</NavLink>
+            <NavLink to="/assistant">Library assistant</NavLink>
+            <NavLink to="/super-admin/login">Admin sign in</NavLink>
+          </nav>
+          <div className="actions">
+            {theme}
+            <NavLink to="/login">Sign in</NavLink>
+            <NavLink to="/register" className="btn primary">
+              Create account
+            </NavLink>
+          </div>
+        </div>
+      </header>
+    )
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/85 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
-        <BrandLogo />
-        <nav className="flex items-center gap-3">
-          <Link
-            to="/explore"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-300 hover:border-blue-500/40 hover:text-white transition-colors"
-          >
-            <Globe className="h-3.5 w-3.5 text-blue-400" />
-            <span>Explore</span>
-          </Link>
-          {isAuthenticated ? (
-            <>
-              <Link
-                to="/requests"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-300 hover:border-blue-500/40 hover:text-white transition-colors"
-              >
-                <ClipboardList className="h-3.5 w-3.5 text-blue-400" />
-                <span className="hidden md:inline">Requests</span>
-              </Link>
-              {user?.is_platform_admin && (
-                <Link
-                  to="/admin"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-xs text-blue-300 hover:bg-blue-500/20 transition-colors"
-                >
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  <span>Admin</span>
-                </Link>
-              )}
-              <Link
-                to="/organization"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-300 hover:border-blue-500/40 hover:text-white transition-colors"
-              >
-                <Building2 className="h-3.5 w-3.5 text-blue-400" />
-                <span className="max-w-[140px] truncate">
-                  {activeOrganization
-                    ? activeOrganization.name
-                    : 'Organizations'}
-                </span>
-                {pendingInvitations.length > 0 && (
-                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] font-semibold text-white">
-                    {pendingInvitations.length}
-                  </span>
-                )}
-              </Link>
-              <Link
-                to="/profile"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-1.5 text-xs text-slate-300 hover:border-blue-500/40 hover:text-white transition-colors"
-              >
-                <UserCheck className="h-3.5 w-3.5 text-blue-400" />
-                <span className="hidden sm:inline">
-                  {user?.full_name || user?.email}
-                </span>
-                <span className="sm:hidden">Profile</span>
-              </Link>
-              <Button
-                type="button"
-                onClick={handleLogout}
-                variant="secondary"
-                size="sm"
-              >
-                <LogOut className="h-4 w-4" />
-                <span>Logout</span>
-              </Button>
-            </>
-          ) : firebaseUser ? (
-            <Button
-              type="button"
-              onClick={handleLogout}
-              variant="secondary"
-              size="sm"
-            >
-              <LogOut className="h-4 w-4" />
-              <span>Sign Out</span>
-            </Button>
-          ) : (
-            <>
-              <Button to="/login" variant="ghost" size="sm">
-                Login
-              </Button>
-              <Button to="/register" variant="primary" size="sm">
-                Get Started
-              </Button>
-            </>
-          )}
-        </nav>
+    <header
+      className="side"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') setOpen(false)
+      }}
+    >
+      <div className="spread">
+        <BrandLogo to="/organization" />
+        {theme}
+        {toggle}
       </div>
+      <nav className={open ? 'opened' : ''}>
+        {org && (
+          <select
+            aria-label="Switch organization"
+            value={org.organization_id}
+            onChange={(e) => {
+              selectOrganization(e.target.value)
+              setOpen(false)
+            }}
+          >
+            {organizations.map((item) => (
+              <option key={item.organization_id} value={item.organization_id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <small>Workspace</small>
+        {link('/organization', 'Dashboard', LayoutDashboard)}
+        {org && link('/organization/documents', 'Documents', Files)}
+        {org &&
+          ['owner', 'admin', 'reviewer'].includes(org.role) &&
+          link('/organization/submissions', 'External submissions', Inbox)}
+        {org && link('/organization/members', 'Members', Users)}
+        {link(
+          '/invitations',
+          'Invitations' +
+            (pendingInvitations.length
+              ? ' (' + pendingInvitations.length + ')'
+              : ''),
+          Mail,
+        )}
+        {org &&
+          ['owner', 'admin'].includes(org.role) &&
+          link('/organization/settings', 'Public settings', Settings2)}
+        {link('/requests', 'Organization requests', Building2)}
+        <small>Public library</small>
+        {link('/explore', 'Explore organizations', Globe2)}
+        {link('/assistant', 'Library assistant', MessagesSquare)}
+        {link('/outsider', 'My submissions', Send)}
+        <small>Account</small>
+        {user.is_platform_admin &&
+          link('/super-admin/dashboard', 'Super Admin', ShieldCheck)}
+        {link('/profile', 'Profile', UserCircle)}
+        <button
+          className="navlink"
+          onClick={async () => {
+            await logout()
+            window.location.replace('/login')
+          }}
+        >
+          <LogOut />
+          Sign out
+        </button>
+      </nav>
     </header>
   )
 }

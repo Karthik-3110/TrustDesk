@@ -3,17 +3,17 @@ import { cn } from '../../utils/cn'
 
 const variants = {
   primary:
-    'bg-blue-600 text-white hover:bg-blue-500 active:bg-blue-700 shadow-sm shadow-blue-950/50 border border-blue-500/40',
+    'bg-brand text-white hover:bg-brand-dark active:bg-teal-700   border border-teal-500/40',
   secondary:
-    'bg-slate-900 text-slate-100 hover:bg-slate-800 active:bg-slate-900 border border-slate-700/80 hover:border-slate-600',
+    'bg-surface text-ink hover:bg-soft active:bg-surface border border-line hover:border-line',
   ghost:
-    'bg-transparent text-slate-300 hover:text-white hover:bg-slate-800/60 border border-transparent',
+    'bg-transparent text-muted hover:text-ink hover:bg-soft border border-transparent',
 }
 
 const sizes = {
-  sm: 'px-3.5 py-2 text-sm rounded-lg',
-  md: 'px-5 py-2.5 text-sm rounded-lg',
-  lg: 'px-6 py-3 text-base rounded-xl',
+  sm: 'px-3.5 py-2 text-sm rounded-md',
+  md: 'px-5 py-2.5 text-sm rounded-md',
+  lg: 'px-6 py-3 text-base rounded-md',
 }
 
 export function Button({
@@ -26,10 +26,10 @@ export function Button({
   ...props
 }) {
   const classes = cn(
-    'inline-flex items-center justify-center gap-2 font-medium transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950 disabled:opacity-50 disabled:pointer-events-none cursor-pointer',
+    'inline-flex items-center justify-center gap-2 font-medium transition-all duration-150 focus-visible:outline-brand focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950 disabled:opacity-50 disabled:pointer-events-none cursor-pointer',
     variants[variant],
     sizes[size],
-    className
+    className,
   )
 
   if (to) {
