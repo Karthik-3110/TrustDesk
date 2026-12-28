@@ -395,7 +395,7 @@ def remove_organization_member(
     db: Session,
     *,
     tenant: Tenant,
-    actor_user: User,
+    actor_user: User | None = None,
     target_user_id: str,
 ) -> None:
     """Remove a member from the organization while protecting the last active owner."""
@@ -436,7 +436,7 @@ def remove_organization_member(
         record_audit_event(
             db,
             tenant_id=tenant.id,
-            actor_user_id=actor_user.id,
+            actor_user_id=actor_user.id if actor_user else None,
             action="membership.removed",
             entity_type="membership",
             entity_id=membership_id,
@@ -444,6 +444,7 @@ def remove_organization_member(
                 "organization_id": tenant.organization_id,
                 "removed_user_id": target_user_id,
                 "removed_role": removed_role,
+                "actor": actor_user.id if actor_user else "superadmin",
             },
         )
         db.commit()
@@ -518,7 +519,7 @@ def admin_add_organization_member(
     db: Session,
     *,
     organization_id: str,
-    admin_user: User,
+    admin_user: User | None = None,
     target_user_id: str | None,
     target_email: str | None,
     role: str,
@@ -593,7 +594,7 @@ def admin_add_organization_member(
         record_audit_event(
             db,
             tenant_id=tenant.id,
-            actor_user_id=admin_user.id,
+            actor_user_id=admin_user.id if admin_user else None,
             action="membership.created",
             entity_type="membership",
             entity_id=str(membership.id),
@@ -601,7 +602,7 @@ def admin_add_organization_member(
                 "organization_id": tenant.organization_id,
                 "user_id": target_user.id,
                 "role": cleaned_role,
-                "assigned_by": "platform_admin",
+                "assigned_by": "superadmin",
             },
         )
         db.commit()
@@ -629,7 +630,7 @@ def admin_update_member_role(
     db: Session,
     *,
     organization_id: str,
-    admin_user: User,
+    admin_user: User | None = None,
     target_user_id: str,
     new_role: str,
 ) -> tuple[Membership, User]:
@@ -682,7 +683,7 @@ def admin_update_member_role(
         record_audit_event(
             db,
             tenant_id=tenant.id,
-            actor_user_id=admin_user.id,
+            actor_user_id=admin_user.id if admin_user else None,
             action="membership.role_changed",
             entity_type="membership",
             entity_id=str(membership.id),
@@ -691,6 +692,7 @@ def admin_update_member_role(
                 "user_id": target_user.id,
                 "previous_role": previous_role,
                 "new_role": cleaned_role,
+                "actor": admin_user.id if admin_user else "superadmin",
             },
         )
         db.commit()

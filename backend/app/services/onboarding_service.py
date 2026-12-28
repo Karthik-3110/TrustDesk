@@ -210,7 +210,7 @@ def admin_approve_request(
     db: Session,
     *,
     request_id: UUID,
-    admin_user: User,
+    admin_user: User | None = None,
     review_notes: str | None = None,
 ) -> tuple[OrganizationRequest, Tenant]:
     try:
@@ -265,8 +265,10 @@ def admin_approve_request(
         db.add(membership)
         db.flush()
 
+        actor_id = admin_user.id if admin_user else None
+        actor_tag = admin_user.id if admin_user else "superadmin"
         req.status = "approved"
-        req.reviewed_by_user_id = admin_user.id
+        req.reviewed_by_user_id = actor_id
         req.approved_tenant_id = tenant.id
         req.review_notes = review_notes.strip() if review_notes and review_notes.strip() else None
         req.reviewed_at = datetime.now(timezone.utc)
@@ -274,7 +276,7 @@ def admin_approve_request(
         record_audit_event(
             db,
             tenant_id=tenant.id,
-            actor_user_id=admin_user.id,
+            actor_user_id=actor_id,
             action="organization_request.approved",
             entity_type="organization_request",
             entity_id=str(req.id),
@@ -282,12 +284,13 @@ def admin_approve_request(
                 "organization_id": tenant.organization_id,
                 "tenant_id": tenant.id,
                 "requested_by_user_id": req.requested_by_user_id,
+                "actor": actor_tag,
             },
         )
         record_audit_event(
             db,
             tenant_id=tenant.id,
-            actor_user_id=admin_user.id,
+            actor_user_id=actor_id,
             action="organization.created",
             entity_type="tenant",
             entity_id=tenant.id,
@@ -295,16 +298,17 @@ def admin_approve_request(
                 "organization_id": tenant.organization_id,
                 "tenant_id": tenant.id,
                 "name": tenant.name,
+                "actor": actor_tag,
             },
         )
         record_audit_event(
             db,
             tenant_id=tenant.id,
-            actor_user_id=admin_user.id,
+            actor_user_id=actor_id,
             action="membership.created",
             entity_type="membership",
             entity_id=str(membership.id),
-            details={"user_id": req.requested_by_user_id, "role": "owner"},
+            details={"user_id": req.requested_by_user_id, "role": "owner", "actor": actor_tag},
         )
 
         db.commit()
@@ -334,7 +338,7 @@ def admin_reject_request(
     db: Session,
     *,
     request_id: UUID,
-    admin_user: User,
+    admin_user: User | None = None,
     review_notes: str | None = None,
 ) -> OrganizationRequest:
     cleaned_reason = (
@@ -359,15 +363,16 @@ def admin_reject_request(
                 detail=f"Request has already been {req.status}.",
             )
 
+        actor_id = admin_user.id if admin_user else None
         req.status = "rejected"
-        req.reviewed_by_user_id = admin_user.id
+        req.reviewed_by_user_id = actor_id
         req.review_notes = cleaned_reason
         req.reviewed_at = datetime.now(timezone.utc)
 
         record_audit_event(
             db,
             tenant_id=None,
-            actor_user_id=admin_user.id,
+            actor_user_id=actor_id,
             action="organization_request.rejected",
             entity_type="organization_request",
             entity_id=str(req.id),
@@ -375,6 +380,7 @@ def admin_reject_request(
                 "organization_name": req.organization_name,
                 "requested_by_user_id": req.requested_by_user_id,
                 "review_notes": cleaned_reason,
+                "actor": admin_user.id if admin_user else "superadmin",
             },
         )
 
