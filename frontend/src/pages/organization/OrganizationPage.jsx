@@ -1,3 +1,4 @@
+import { Overview } from '../Workspaces'
 import { useEffect, useState } from 'react'
 import {
   AlertCircle,
@@ -79,7 +80,9 @@ export function OrganizationPage() {
         website: trimmedWebsite || '',
       })
       setEditing(false)
-      setSaveSuccess('Organization details updated.')
+      setSaveSuccess(
+        'Organization details updated. Identity changes require reverification.',
+      )
     } catch (err) {
       setSaveError(err?.message || 'Unable to update organization.')
     } finally {
@@ -159,9 +162,11 @@ export function OrganizationPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <Button to="/organization/documents?upload=1" size="sm">
-            Upload files
-          </Button>
+          {activeOrganization?.permissions.includes('documents.upload') && (
+            <Button to="/organization/documents?upload=1" size="sm">
+              Upload files
+            </Button>
+          )}
           <Button to="/requests/new" variant="secondary" size="sm">
             <Plus className="h-4 w-4" />
             <span>Request Organization</span>
@@ -169,6 +174,12 @@ export function OrganizationPage() {
         </div>
       </div>
 
+      {activeOrganization && (
+        <Overview
+          key={activeOrganization.organization_id}
+          org={activeOrganization}
+        />
+      )}
       {activeOrganization && (
         <div className="rounded-md border border-line bg-surface p-6 sm:p-6  ">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between border-b border-line pb-6">
