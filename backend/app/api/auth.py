@@ -1,9 +1,7 @@
-import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.security import (
@@ -15,7 +13,6 @@ from app.db.database import get_db
 from app.db.models import User
 from app.services.auth_service import sync_user_from_firebase
 
-logger = logging.getLogger("trustdesk.api.auth")
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
@@ -70,17 +67,8 @@ def establish_session(
     Verify the Firebase ID token and synchronize the user with PostgreSQL.
     Creates the user on first verified login or returns the existing record.
     """
-    try:
-        user = sync_user_from_firebase(db, claims)
-        return _serialize_profile(user, claims, db)
-    except HTTPException:
-        raise
-    except Exception:
-        logger.exception("Unexpected error during /api/auth/session synchronization.")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error while establishing session.",
-        )
+    user = sync_user_from_firebase(db, claims)
+    return _serialize_profile(user, claims, db)
 
 
 @router.get("/me", response_model=UserProfileResponse)
@@ -103,19 +91,7 @@ def update_me(
     """Update supported profile fields (full_name only) for the authenticated user."""
     if current_user.full_name != payload.full_name:
         current_user.full_name = payload.full_name
-        try:
-            db.commit()
-            db.refresh(current_user)
-        except SQLAlchemyError as exc:
-            db.rollback()
-            logger.error(
-                "Database error updating profile for user %s: %s",
-                current_user.id,
-                type(exc).__name__,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Database error while updating user profile.",
-            ) from exc
+        db.commit()
+        db.refresh(current_user)
 
     return _serialize_profile(current_user, claims, db)
