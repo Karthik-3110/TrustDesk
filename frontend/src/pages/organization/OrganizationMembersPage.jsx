@@ -1,3 +1,4 @@
+import api from '../../services/api/axios'
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -25,7 +26,13 @@ import {
   updateOrganizationMemberRoleApi,
 } from '../../services/api/organizations'
 
-const ASSIGNABLE_ROLES = ['member', 'reviewer', 'admin']
+const ASSIGNABLE_ROLES = [
+  'member',
+  'document_manager',
+  'publisher',
+  'reviewer',
+  'admin',
+]
 
 export function OrganizationMembersPage() {
   const { user } = useAuth()
@@ -46,7 +53,17 @@ export function OrganizationMembersPage() {
   const [inviting, setInviting] = useState(false)
   const [inviteError, setInviteError] = useState('')
 
-  const isOwner = activeOrganization?.role === 'owner'
+  const owner = activeOrganization?.role === 'owner'
+  const canManage = activeOrganization?.permissions.includes('members.invite')
+  async function operate(path) {
+    try {
+      await api.post('/api/organizations/' + orgId + path)
+      await loadData()
+      await refreshOrganizations()
+    } catch (e) {
+      setError(e.message)
+    }
+  }
   const orgId = activeOrganization?.organization_id
 
   const loadData = useCallback(async () => {
@@ -60,7 +77,7 @@ export function OrganizationMembersPage() {
     try {
       const [members, invitations] = await Promise.all([
         fetchOrganizationMembers(orgId),
-        isOwner ? fetchOrganizationInvitations(orgId) : [],
+        canManage ? fetchOrganizationInvitations(orgId) : [],
       ])
       setMembers(members)
       setInvitations(invitations)
@@ -69,7 +86,7 @@ export function OrganizationMembersPage() {
     } finally {
       setLoading(false)
     }
-  }, [orgId, isOwner])
+  }, [orgId, canManage])
 
   useEffect(() => {
     loadData()
@@ -249,7 +266,7 @@ export function OrganizationMembersPage() {
                   <th className="pb-3 pr-4 font-medium">User ID</th>
                   <th className="pb-3 pr-4 font-medium">Role</th>
                   <th className="pb-3 pr-4 font-medium">Status</th>
-                  {isOwner && (
+                  {canManage && (
                     <th className="pb-3 font-medium text-right">Actions</th>
                   )}
                 </tr>
@@ -267,7 +284,9 @@ export function OrganizationMembersPage() {
                       {member.user_id}
                     </td>
                     <td className="py-3.5 pr-4">
-                      {isOwner && member.role !== 'owner' ? (
+                      {canManage &&
+                      (owner || member.role !== 'admin') &&
+                      member.role !== 'owner' ? (
                         <select
                           aria-label={`Role for ${member.user_id}`}
                           value={member.role}
@@ -276,7 +295,9 @@ export function OrganizationMembersPage() {
                           }
                           className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs capitalize text-ink focus:border-teal-500 focus-visible:outline-brand"
                         >
-                          {ASSIGNABLE_ROLES.map((r) => (
+                          {ASSIGNABLE_ROLES.filter(
+                            (r) => owner || r !== 'admin',
+                          ).map((r) => (
                             <option key={r} value={r}>
                               {r}
                             </option>
@@ -292,9 +313,24 @@ export function OrganizationMembersPage() {
                     <td className="py-3.5 pr-4 capitalize text-xs text-success">
                       {member.status}
                     </td>
-                    {isOwner && (
+                    {canManage && (
                       <td className="py-3.5 text-right">
-                        {member.user_id !== user?.id &&
+                        {owner && member.role !== 'owner' && (
+                          <button
+                            className="link mr-3"
+                            onClick={() =>
+                              confirm(
+                                'Transfer ownership to ' +
+                                  member.full_name +
+                                  ' and become an admin?',
+                              ) && operate('/transfer/' + member.user_id)
+                            }
+                          >
+                            Transfer ownership
+                          </button>
+                        )}
+                        {(owner || member.role !== 'admin') &&
+                          member.user_id !== user?.id &&
                           member.role !== 'owner' && (
                             <button
                               type="button"
@@ -320,7 +356,7 @@ export function OrganizationMembersPage() {
         )}
       </div>
 
-      {isOwner && (
+      {canManage && (
         <div className="rounded-md border border-line bg-surface p-6 sm:p-6 space-y-6">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-md border border-teal-500/30 bg-teal-600/15 text-brand">
@@ -365,7 +401,9 @@ export function OrganizationMembersPage() {
             >
               <option value="member">Member</option>
               <option value="reviewer">Reviewer</option>
-              <option value="admin">Admin</option>
+              {owner && <option value="admin">Admin</option>}
+              <option value="publisher">Publisher</option>
+              <option value="document_manager">Document manager</option>
             </select>
             <Button
               type="submit"
@@ -415,16 +453,28 @@ export function OrganizationMembersPage() {
                       >
                         {inv.status}
                       </span>
-                      {inv.status === 'pending' && (
-                        <button
-                          type="button"
-                          onClick={() => handleRevoke(inv.id)}
-                          className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-danger hover:bg-red-500/10 cursor-pointer"
-                        >
-                          <Ban className="h-3.5 w-3.5" />
-                          Revoke
-                        </button>
-                      )}
+                      {(owner || inv.role !== 'admin') &&
+                        ['pending', 'expired'].includes(inv.status) && (
+                          <button
+                            className="link"
+                            onClick={() =>
+                              operate('/invitations/' + inv.id + '/resend')
+                            }
+                          >
+                            Resend
+                          </button>
+                        )}
+                      {(owner || inv.role !== 'admin') &&
+                        inv.status === 'pending' && (
+                          <button
+                            type="button"
+                            onClick={() => handleRevoke(inv.id)}
+                            className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-danger hover:bg-red-500/10 cursor-pointer"
+                          >
+                            <Ban className="h-3.5 w-3.5" />
+                            Revoke
+                          </button>
+                        )}
                     </div>
                   </div>
                 ))}
