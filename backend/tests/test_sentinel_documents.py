@@ -1,3 +1,4 @@
+from trust_helpers import admin_headers, ready
 import io
 import re
 import uuid
@@ -93,6 +94,12 @@ def _cleanup(
     try:
         if request_ids:
             req_uuids = [uuid.UUID(r) for r in request_ids]
+            from app.db.models import Challenge, Notification
+
+            db.query(Challenge).filter(Challenge.request_id.in_(req_uuids)).delete()
+            db.query(Notification).filter(
+                Notification.user_id.in_(db.query(User.id).filter(User.firebase_uid.in_(user_uids)))
+            ).delete(synchronize_session=False)
             db.query(OrganizationRequest).filter(
                 OrganizationRequest.id.in_(req_uuids)
             ).delete(synchronize_session=False)
@@ -276,8 +283,6 @@ def test_sentinel_model_and_document_screening():
     created_tenants: list[str] = []
     original_version = settings.sentinel_active_version
     settings.sentinel_active_version = "v1"
-    original_superadmin_uid = settings.superadmin_firebase_uid
-    settings.superadmin_firebase_uid = superadmin["firebase_uid"]
 
     def fake_verify(token: str) -> dict:
         uid = token.removeprefix("token-")
@@ -290,7 +295,7 @@ def test_sentinel_model_and_document_screening():
 
     try:
         with patch("app.core.security.verify_firebase_id_token", side_effect=fake_verify):
-            h_super = {"Authorization": f"Bearer token-{superadmin['firebase_uid']}"}
+            h_super = admin_headers(client)
             h_a = {"Authorization": f"Bearer token-{user_a['firebase_uid']}"}
             h_b = {"Authorization": f"Bearer token-{user_b['firebase_uid']}"}
 
@@ -319,6 +324,8 @@ def test_sentinel_model_and_document_screening():
             ).json()
             created_requests.extend([ra["id"], rb["id"]])
 
+            for rid, h in zip(created_requests, [h_a, h_b]):
+                ready(client, rid, h, h_super)
             app_a = client.post(
                 f"/api/admin/organization-requests/{ra['id']}/approve",
                 headers=h_super,
@@ -498,7 +505,6 @@ def test_sentinel_model_and_document_screening():
     finally:
         sentinel_service.load_model()
         settings.sentinel_active_version = original_version
-        settings.superadmin_firebase_uid = original_superadmin_uid
         _cleanup(
             request_ids=created_requests,
             tenant_ids=created_tenants,
