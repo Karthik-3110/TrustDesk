@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 from app.core.security import get_current_user
 from app.core.superadmin import require_superadmin
 from app.core.tenant import (
+    PERMISSIONS,
+    permitted,
     OrganizationAccess,
     require_organization_membership,
     require_organization_owner,
@@ -96,6 +98,8 @@ class OrganizationResponse(BaseModel):
     status: str
     role: str
     member_count: int
+    verification: str
+    permissions: list[str]
     created_at: datetime
 
 
@@ -126,6 +130,8 @@ def _to_org_response(
         description=tenant.description,
         status=tenant.status,
         role=membership.role,
+        verification=tenant.verification,
+        permissions=sorted(PERMISSIONS[membership.role]),
         member_count=member_count,
         created_at=tenant.created_at,
     )
@@ -236,7 +242,7 @@ def list_organization_members_endpoint(
 def owner_update_member_role_endpoint(
     user_id: str,
     payload: OwnerUpdateMemberRoleRequest,
-    access: OrganizationAccess = Depends(require_organization_owner),
+    access: OrganizationAccess = Depends(permitted("roles.assign")),
     db: Session = Depends(get_db),
 ) -> OrganizationMemberResponse:
     membership, user = organization_service.owner_update_member_role(
@@ -262,7 +268,7 @@ def owner_update_member_role_endpoint(
 )
 def owner_remove_member_endpoint(
     user_id: str,
-    access: OrganizationAccess = Depends(require_organization_owner),
+    access: OrganizationAccess = Depends(permitted("members.remove")),
     db: Session = Depends(get_db),
 ) -> None:
     organization_service.remove_organization_member(
