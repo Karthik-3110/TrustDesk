@@ -1,13 +1,14 @@
 import logging
+from app.core.tenant import ASSIGNABLE
 import re
 import uuid
 
 from fastapi import HTTPException, status
 from sqlalchemy import func
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
-from app.db.models import Membership, Tenant, User
+from app.db.models import Membership, Tenant, User, Invitation
 from app.services.audit_service import record_audit_event
 
 logger = logging.getLogger("trustdesk.organizations")
@@ -84,7 +85,7 @@ def create_organization(
         record_audit_event(
             db,
             tenant_id=tenant.id,
-            actor_user_id=current_user.id,
+            actor_user_id=None,
             action="organization.created",
             entity_type="tenant",
             entity_id=tenant.id,
@@ -98,7 +99,7 @@ def create_organization(
         record_audit_event(
             db,
             tenant_id=tenant.id,
-            actor_user_id=current_user.id,
+            actor_user_id=None,
             action="membership.created",
             entity_type="membership",
             entity_id=str(membership.id),
@@ -119,75 +120,68 @@ def create_organization(
             status_code=status.HTTP_409_CONFLICT,
             detail="Organization could not be created due to a conflict.",
         ) from exc
-    except SQLAlchemyError as exc:
-        db.rollback()
-        logger.exception("Database error creating organization")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while creating organization.",
-        ) from exc
 
 
 def list_user_organizations(
     db: Session, *, user_id: str
 ) -> list[tuple[Tenant, Membership, int]]:
     """Return all active organizations where the user has an active membership."""
-    try:
-        rows = (
-            db.query(Tenant, Membership)
-            .options(load_only(Tenant.id, Tenant.organization_id, Tenant.name, Tenant.slug, Tenant.organization_type, Tenant.official_email, Tenant.description, Tenant.website, Tenant.status, Tenant.created_at))
-            .join(Membership, Membership.tenant_id == Tenant.id)
-            .filter(
-                Membership.user_id == user_id,
-                Membership.status == "active",
-                Tenant.status == "active",
+    rows = (
+        db.query(Tenant, Membership)
+        .options(
+            load_only(
+                Tenant.id,
+                Tenant.organization_id,
+                Tenant.name,
+                Tenant.slug,
+                Tenant.organization_type,
+                Tenant.official_email,
+                Tenant.description,
+                Tenant.website,
+                Tenant.status,
+                Tenant.verification,
+                Tenant.created_at,
             )
-            .order_by(Tenant.created_at.asc())
-            .all()
         )
-        if not rows:
-            return []
+        .join(Membership, Membership.tenant_id == Tenant.id)
+        .filter(
+            Membership.user_id == user_id,
+            Membership.status == "active",
+            Tenant.status == "active",
+        )
+        .order_by(Tenant.created_at.asc())
+        .all()
+    )
+    if not rows:
+        return []
 
-        tenant_ids = [tenant.id for tenant, _ in rows]
-        counts_rows = (
-            db.query(Membership.tenant_id, func.count(Membership.id))
-            .filter(
-                Membership.tenant_id.in_(tenant_ids),
-                Membership.status == "active",
-            )
-            .group_by(Membership.tenant_id)
-            .all()
+    tenant_ids = [tenant.id for tenant, _ in rows]
+    counts_rows = (
+        db.query(Membership.tenant_id, func.count(Membership.id))
+        .filter(
+            Membership.tenant_id.in_(tenant_ids),
+            Membership.status == "active",
         )
-        count_map = {tid: count for tid, count in counts_rows}
-        return [
-            (tenant, membership, count_map.get(tenant.id, 1))
-            for tenant, membership in rows
-        ]
-    except SQLAlchemyError as exc:
-        logger.exception("Database error listing organizations")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while loading organizations.",
-        ) from exc
+        .group_by(Membership.tenant_id)
+        .all()
+    )
+    count_map = {tid: count for tid, count in counts_rows}
+    return [
+        (tenant, membership, count_map.get(tenant.id, 1))
+        for tenant, membership in rows
+    ]
 
 
 def get_organization_member_count(db: Session, *, tenant_id: str) -> int:
-    try:
-        count = (
-            db.query(func.count(Membership.id))
-            .filter(
-                Membership.tenant_id == tenant_id,
-                Membership.status == "active",
-            )
-            .scalar()
+    count = (
+        db.query(func.count(Membership.id))
+        .filter(
+            Membership.tenant_id == tenant_id,
+            Membership.status == "active",
         )
-        return int(count or 0)
-    except SQLAlchemyError as exc:
-        logger.error("Database error counting members: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while loading organization details.",
-        ) from exc
+        .scalar()
+    )
+    return int(count or 0)
 
 
 def update_organization(
@@ -248,6 +242,8 @@ def update_organization(
                 tenant.official_email = cleaned_email
                 updated_fields["official_email"] = cleaned_email
 
+        if updated_fields.keys() & {"website", "name", "organization_type", "official_email"}:
+            tenant.verification = "reverification_required"
         if updated_fields:
             record_audit_event(
                 db,
@@ -275,36 +271,34 @@ def update_organization(
             status_code=status.HTTP_409_CONFLICT,
             detail="Organization update conflicted with an existing record.",
         ) from exc
-    except SQLAlchemyError as exc:
-        db.rollback()
-        logger.error("Database error updating organization: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while updating organization.",
-        ) from exc
 
 
 def list_organization_members(
     db: Session, *, tenant_id: str
 ) -> list[tuple[Membership, User]]:
     """Return all members belonging strictly to the verified tenant_id."""
-    try:
-        return (
-            db.query(Membership, User)
-            .join(User, User.id == Membership.user_id)
-            .filter(Membership.tenant_id == tenant_id)
-            .order_by(Membership.joined_at.asc())
-            .all()
-        )
-    except SQLAlchemyError as exc:
-        logger.error("Database error listing members: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while loading organization members.",
-        ) from exc
+    return (
+        db.query(Membership, User)
+        .join(User, User.id == Membership.user_id)
+        .filter(Membership.tenant_id == tenant_id)
+        .order_by(Membership.joined_at.asc())
+        .all()
+    )
 
 
-ALLOWED_OWNER_ASSIGNABLE_ROLES = {"admin", "reviewer", "member"}
+ALLOWED_OWNER_ASSIGNABLE_ROLES = ASSIGNABLE
+
+
+def check_manager(db, tenant, actor, target, role=None):
+    manager = (
+        db.query(Membership).filter_by(tenant_id=tenant.id, user_id=actor.id, status="active").one()
+    )
+    if (
+        target.user_id == actor.id
+        or manager.role != "owner"
+        and ("admin" in (role, target.role) or target.role == "owner")
+    ):
+        raise HTTPException(403, "This role requires the owner or a separate leave action.")
 
 
 def owner_update_member_role(
@@ -320,7 +314,7 @@ def owner_update_member_role(
     if cleaned_role not in ALLOWED_OWNER_ASSIGNABLE_ROLES:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Organization owners can assign roles: admin, reviewer, or member.",
+            detail="Choose a supported non-owner role.",
         )
 
     try:
@@ -340,25 +334,12 @@ def owner_update_member_role(
             )
 
         membership, target_user = row
+        check_manager(db, tenant, actor_user, membership, cleaned_role)
+        if membership.role == "owner":
+            raise HTTPException(409, "Use ownership transfer.")
         previous_role = membership.role
         if previous_role == cleaned_role:
             return membership, target_user
-
-        if previous_role == "owner":
-            active_owner_count = (
-                db.query(func.count(Membership.id))
-                .filter(
-                    Membership.tenant_id == tenant.id,
-                    Membership.role == "owner",
-                    Membership.status == "active",
-                )
-                .scalar()
-            )
-            if int(active_owner_count or 0) <= 1:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Cannot downgrade the last active owner of an organization.",
-                )
 
         membership.role = cleaned_role
         record_audit_event(
@@ -373,7 +354,7 @@ def owner_update_member_role(
                 "user_id": target_user.id,
                 "previous_role": previous_role,
                 "new_role": cleaned_role,
-                "assigned_by": "organization_owner",
+                "assigned_by": actor_user.id,
             },
         )
         db.commit()
@@ -382,13 +363,6 @@ def owner_update_member_role(
     except HTTPException:
         db.rollback()
         raise
-    except SQLAlchemyError as exc:
-        db.rollback()
-        logger.error("Database error updating member role: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while updating member role.",
-        ) from exc
 
 
 def remove_organization_member(
@@ -399,6 +373,8 @@ def remove_organization_member(
     target_user_id: str,
 ) -> None:
     """Remove a member from the organization while protecting the last active owner."""
+    if tenant.status != "active":
+        raise HTTPException(409, "Inactive workspace.")
     try:
         membership = (
             db.query(Membership)
@@ -414,6 +390,8 @@ def remove_organization_member(
                 detail="Organization member not found.",
             )
 
+        if actor_user:
+            check_manager(db, tenant, actor_user, membership)
         if membership.role == "owner" and membership.status == "active":
             active_owner_count = (
                 db.query(func.count(Membership.id))
@@ -451,60 +429,37 @@ def remove_organization_member(
     except HTTPException:
         db.rollback()
         raise
-    except SQLAlchemyError as exc:
-        db.rollback()
-        logger.error("Database error removing member: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while removing organization member.",
-        ) from exc
 
 
-ALLOWED_MEMBER_ROLES = {"owner", "admin", "reviewer", "member"}
+ALLOWED_MEMBER_ROLES = ASSIGNABLE
 
 
 def admin_list_all_organizations(
     db: Session,
 ) -> list[tuple[Tenant, int]]:
     """Return all approved/active organizations with member counts for Platform Admin."""
-    try:
-        tenants = db.query(Tenant).order_by(Tenant.created_at.desc()).all()
-        if not tenants:
-            return []
-        tenant_ids = [t.id for t in tenants]
-        counts = (
-            db.query(Membership.tenant_id, func.count(Membership.id))
-            .filter(
-                Membership.tenant_id.in_(tenant_ids),
-                Membership.status == "active",
-            )
-            .group_by(Membership.tenant_id)
-            .all()
+    tenants = db.query(Tenant).order_by(Tenant.created_at.desc()).all()
+    if not tenants:
+        return []
+    tenant_ids = [t.id for t in tenants]
+    counts = (
+        db.query(Membership.tenant_id, func.count(Membership.id))
+        .filter(
+            Membership.tenant_id.in_(tenant_ids),
+            Membership.status == "active",
         )
-        count_map = {tid: int(cnt) for tid, cnt in counts}
-        return [(t, count_map.get(t.id, 0)) for t in tenants]
-    except SQLAlchemyError as exc:
-        logger.exception("Database error listing all organizations")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while loading organizations.",
-        ) from exc
+        .group_by(Membership.tenant_id)
+        .all()
+    )
+    count_map = {tid: int(cnt) for tid, cnt in counts}
+    return [(t, count_map.get(t.id, 0)) for t in tenants]
 
 
 def admin_get_organization_by_org_id(
     db: Session, *, organization_id: str
 ) -> tuple[Tenant, int]:
     cleaned = organization_id.strip()
-    try:
-        tenant = (
-            db.query(Tenant).filter(Tenant.organization_id == cleaned).first()
-        )
-    except SQLAlchemyError as exc:
-        logger.error("Database error loading organization: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while loading organization.",
-        ) from exc
+    tenant = db.query(Tenant).filter(Tenant.organization_id == cleaned).with_for_update().first()
 
     if tenant is None:
         raise HTTPException(
@@ -523,12 +478,12 @@ def admin_add_organization_member(
     target_user_id: str | None,
     target_email: str | None,
     role: str,
-) -> tuple[Membership, User]:
+) -> tuple[Invitation, User]:
     cleaned_role = role.strip().lower()
     if cleaned_role not in ALLOWED_MEMBER_ROLES:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Role must be owner, admin, reviewer, or member.",
+            detail="Choose a supported non-owner role.",
         )
 
     tenant, _ = admin_get_organization_by_org_id(db, organization_id=organization_id)
@@ -582,32 +537,16 @@ def admin_add_organization_member(
                 detail="User is already a member of this organization.",
             )
 
-        membership = Membership(
-            tenant_id=tenant.id,
-            user_id=target_user.id,
-            role=cleaned_role,
-            status="active",
-        )
-        db.add(membership)
-        db.flush()
+        from app.services.invitation_service import create_invitation
+        from app.core.tenant import OrganizationAccess
 
-        record_audit_event(
+        invitation = create_invitation(
             db,
-            tenant_id=tenant.id,
-            actor_user_id=admin_user.id if admin_user else None,
-            action="membership.created",
-            entity_type="membership",
-            entity_id=str(membership.id),
-            details={
-                "organization_id": tenant.organization_id,
-                "user_id": target_user.id,
-                "role": cleaned_role,
-                "assigned_by": "superadmin",
-            },
+            access=OrganizationAccess(tenant, None, None),
+            invited_email=target_user.email,
+            role=cleaned_role,
         )
-        db.commit()
-        db.refresh(membership)
-        return membership, target_user
+        return invitation, target_user
     except HTTPException:
         db.rollback()
         raise
@@ -616,13 +555,6 @@ def admin_add_organization_member(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Membership already exists.",
-        ) from exc
-    except SQLAlchemyError as exc:
-        db.rollback()
-        logger.error("Database error adding member: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while adding organization member.",
         ) from exc
 
 
@@ -638,10 +570,12 @@ def admin_update_member_role(
     if cleaned_role not in ALLOWED_MEMBER_ROLES:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Role must be owner, admin, reviewer, or member.",
+            detail="Choose a supported non-owner role.",
         )
 
     tenant, _ = admin_get_organization_by_org_id(db, organization_id=organization_id)
+    if tenant.status != "active":
+        raise HTTPException(409, "Inactive workspace.")
     try:
         row = (
             db.query(Membership, User)
@@ -659,25 +593,11 @@ def admin_update_member_role(
             )
 
         membership, target_user = row
+        if membership.role == "owner":
+            raise HTTPException(409, "Use ownership transfer.")
         previous_role = membership.role
         if previous_role == cleaned_role:
             return membership, target_user
-
-        if previous_role == "owner" and cleaned_role != "owner":
-            active_owner_count = (
-                db.query(func.count(Membership.id))
-                .filter(
-                    Membership.tenant_id == tenant.id,
-                    Membership.role == "owner",
-                    Membership.status == "active",
-                )
-                .scalar()
-            )
-            if int(active_owner_count or 0) <= 1:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Cannot demote the last active owner of an organization.",
-                )
 
         membership.role = cleaned_role
         record_audit_event(
@@ -701,26 +621,12 @@ def admin_update_member_role(
     except HTTPException:
         db.rollback()
         raise
-    except SQLAlchemyError as exc:
-        db.rollback()
-        logger.error("Database error updating member role: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while updating member role.",
-        ) from exc
 
 
 def admin_list_registered_users(db: Session) -> list[User]:
-    try:
-        return (
-            db.query(User)
-            .filter(User.is_active.is_(True))
-            .order_by(User.id.asc())
-            .all()
-        )
-    except SQLAlchemyError as exc:
-        logger.error("Database error listing users: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while loading registered users.",
-        ) from exc
+    return (
+        db.query(User)
+        .filter(User.is_active.is_(True))
+        .order_by(User.id.asc())
+        .all()
+    )
