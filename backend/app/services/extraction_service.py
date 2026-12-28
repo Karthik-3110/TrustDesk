@@ -1,4 +1,5 @@
 import io
+import re
 import logging
 import threading
 from dataclasses import dataclass
@@ -72,7 +73,7 @@ class ExtractionResult:
 def sanitize_filename(filename: str | None) -> str:
     if not filename:
         return "document"
-    cleaned = Path(filename).name.strip()
+    cleaned = re.sub(r'[\x00-\x1f"<>:/\\|?*]', "_", Path(filename.replace("\\", "/")).name).strip(" .")
     return cleaned or "document"
 
 
@@ -154,6 +155,8 @@ def _extract_pdf(file_path: Path) -> ExtractionResult:
             text = (page.get_text("text") or "").strip()
             if len(text) < 25:
                 try:
+                    if page.rect.width * page.rect.height * (200 / 72) ** 2 > 24_000_000:
+                        raise ValueError("Page exceeds OCR pixel budget")
                     pix = page.get_pixmap(dpi=200)
                     ocr_text = _run_ocr_on_image_bytes(pix.tobytes("png"))
                     if ocr_text:
@@ -164,6 +167,7 @@ def _extract_pdf(file_path: Path) -> ExtractionResult:
                         idx,
                         type(exc).__name__,
                     )
+                    return ExtractionResult("failed", total_pages, [], "Could not read a scanned page.")
             if text:
                 pages.append({"page": idx, "text": text})
 
