@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useState } from 'react'
+import { AdminOverview } from './AdminOverview'
+import api from '../../services/api/axios'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   Building2,
   CheckCircle2,
-  ClipboardList,
   Clock,
   Loader2,
   ShieldAlert,
-  ShieldCheck,
   Trash2,
   UserPlus,
   Users,
@@ -38,7 +38,7 @@ const MEMBER_ROLES = ['owner', 'admin', 'reviewer', 'member']
 
 export function AdminPage() {
   const { refreshOrganizations } = useOrganization()
-  const [tab, setTab] = useState('requests')
+  const [tab, setTab] = useState('overview')
 
   // Requests tab state
   const [statusFilter, setStatusFilter] = useState('pending')
@@ -73,12 +73,12 @@ export function AdminPage() {
       setSelectedReq((prev) =>
         prev
           ? list.find((item) => item.id === prev.id) || list[0] || null
-          : list[0] || null
+          : list[0] || null,
       )
     } catch (err) {
       setAccessError(
         err?.message ||
-          'Platform administrator access is required to view this page.'
+          'Platform administrator access is required to view this page.',
       )
     } finally {
       setLoadingReqs(false)
@@ -100,41 +100,46 @@ export function AdminPage() {
           ? orgList.find((o) => o.organization_id === prev.organization_id) ||
             orgList[0] ||
             null
-          : orgList[0] || null
+          : orgList[0] || null,
       )
-      if (userList.length > 0 && !selectedUserId) {
-        setSelectedUserId(userList[0].id)
+      if (userList.length > 0) {
+        setSelectedUserId((previous) => previous || userList[0].id)
       }
     } catch (err) {
       setAccessError(
         err?.message ||
-          'Platform administrator access is required to manage organizations.'
+          'Platform administrator access is required to manage organizations.',
       )
     } finally {
       setLoadingOrgs(false)
     }
-  }, [selectedUserId])
+  }, [])
 
+  const memberRequest = useRef(null)
   const loadMembersForOrg = useCallback(async (organizationId) => {
-    if (!organizationId) {
-      setMembers([])
-      return
-    }
+    memberRequest.current?.abort()
+    const controller = new AbortController()
+    memberRequest.current = controller
+    setMembers([])
     setLoadingMembers(true)
     try {
-      const list = await adminFetchOrganizationMembers(organizationId)
-      setMembers(list)
+      const list = await adminFetchOrganizationMembers(
+        organizationId,
+        controller.signal,
+      )
+      if (!controller.signal.aborted) setMembers(list)
     } catch (err) {
-      setActionError(err?.message || 'Unable to load organization members.')
+      if (!controller.signal.aborted)
+        setActionError(err?.message || 'Unable to load organization members.')
     } finally {
-      setLoadingMembers(false)
+      if (!controller.signal.aborted) setLoadingMembers(false)
     }
   }, [])
 
   useEffect(() => {
     if (tab === 'requests') {
       loadRequests()
-    } else {
+    } else if (tab === 'organizations') {
       loadOrgsAndUsers()
     }
   }, [tab, loadRequests, loadOrgsAndUsers])
@@ -143,9 +148,11 @@ export function AdminPage() {
     if (tab === 'organizations' && selectedOrg?.organization_id) {
       loadMembersForOrg(selectedOrg.organization_id)
     }
+    return () => memberRequest.current?.abort()
   }, [tab, selectedOrg?.organization_id, loadMembersForOrg])
 
   async function handleApprove() {
+    if (!confirm('Approve this organization and create its workspace?')) return
     if (!selectedReq) return
     setActing(true)
     setActionError('')
@@ -154,7 +161,7 @@ export function AdminPage() {
       const updated = await adminApproveRequest(selectedReq.id, reviewNotes)
       setReviewNotes('')
       setActionSuccess(
-        `Approved ${updated.organization_name} (${updated.approved_organization_id} / ${updated.approved_tenant_id}).`
+        `Approved ${updated.organization_name} (${updated.approved_organization_id} / ${updated.approved_tenant_id}).`,
       )
       await loadRequests()
       await refreshOrganizations()
@@ -166,12 +173,16 @@ export function AdminPage() {
   }
 
   async function handleReject() {
+    if (!confirm('Reject this request?')) return
     if (!selectedReq) return
     setActing(true)
     setActionError('')
     setActionSuccess('')
     try {
-      const updated = await adminRejectRequest(selectedReq.id, reviewNotes.trim())
+      const updated = await adminRejectRequest(
+        selectedReq.id,
+        reviewNotes.trim(),
+      )
       setReviewNotes('')
       setActionSuccess(`Rejected ${updated.organization_name}.`)
       await loadRequests()
@@ -194,10 +205,10 @@ export function AdminPage() {
         {
           user_id: selectedUserId,
           role: selectedRole,
-        }
+        },
       )
       setActionSuccess(
-        `Added ${added.full_name} (${added.user_id}) as ${added.role} to ${selectedOrg.organization_id}.`
+        `Added ${added.full_name} (${added.user_id}) as ${added.role} to ${selectedOrg.organization_id}.`,
       )
       await loadMembersForOrg(selectedOrg.organization_id)
       await loadOrgsAndUsers()
@@ -217,10 +228,10 @@ export function AdminPage() {
       const updated = await adminUpdateMemberRole(
         selectedOrg.organization_id,
         userId,
-        newRole
+        newRole,
       )
       setActionSuccess(
-        `Updated ${updated.full_name} (${updated.user_id}) role to ${updated.role}.`
+        `Updated ${updated.full_name} (${updated.user_id}) role to ${updated.role}.`,
       )
       await loadMembersForOrg(selectedOrg.organization_id)
       await refreshOrganizations()
@@ -233,7 +244,7 @@ export function AdminPage() {
     if (
       !selectedOrg ||
       !window.confirm(
-        `Remove ${fullName} (${userId}) from ${selectedOrg.name}?`
+        `Remove ${fullName} (${userId}) from ${selectedOrg.name}?`,
       )
     ) {
       return
@@ -253,89 +264,65 @@ export function AdminPage() {
 
   if (accessError) {
     return (
-      <section className="mx-auto max-w-2xl px-4 py-16 sm:px-6">
-        <div className="rounded-2xl border border-red-500/30 bg-slate-900/80 p-8">
-          <div className="mb-4 inline-flex h-10 w-10 items-center justify-center rounded-lg border border-red-500/30 bg-red-500/10 text-red-400">
+      <section className="mx-auto max-w-2xl px-4 py-10 sm:px-6">
+        <div className="rounded-md border border-red-500/30 bg-surface p-5">
+          <div className="mb-4 inline-flex h-10 w-10 items-center justify-center rounded-md border border-red-500/30 bg-red-500/10 text-danger">
             <ShieldAlert className="h-5 w-5" />
           </div>
-          <h1 className="text-xl font-semibold text-white">
+          <h1 className="text-xl font-semibold text-ink">
             Platform Administrator Access Required
           </h1>
-          <p className="mt-2 text-sm text-slate-300">{accessError}</p>
+          <p className="mt-2 text-sm text-muted">{accessError}</p>
         </div>
       </section>
     )
   }
 
   return (
-    <section className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8 space-y-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-blue-500/30 bg-blue-600/15 text-blue-400">
-            <ShieldCheck className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-white">
-              Platform Administration
-            </h1>
-            <p className="text-sm text-slate-400">
-              Approve organization requests and manage approved organization
-              memberships.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setTab('requests')
-              setActionError('')
-              setActionSuccess('')
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
-              tab === 'requests'
-                ? 'bg-blue-600 text-white'
-                : 'border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            <ClipboardList className="h-3.5 w-3.5" />
-            Organization Requests
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('organizations')
-              setActionError('')
-              setActionSuccess('')
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
-              tab === 'organizations'
-                ? 'bg-blue-600 text-white'
-                : 'border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            <Building2 className="h-3.5 w-3.5" />
-            Organizations &amp; Members
-          </button>
-        </div>
+    <section className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8 space-y-6">
+      <div className="spread">
+        <h1>Super Admin</h1>
+        <Button to="/super-admin/organizations/new">Create organization</Button>
       </div>
-
+      <div className="tabs">
+        {Object.entries({
+          overview: 'Overview',
+          requests: 'Approvals',
+          organizations: 'Organizations & members',
+          users: 'Users',
+          security: 'Security',
+          activity: 'Activity history',
+        }).map(([key, label]) => (
+          <button
+            key={key}
+            aria-pressed={tab === key}
+            onClick={() => {
+              setTab(key)
+              setActionError('')
+              setActionSuccess('')
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       {actionSuccess && (
-        <div className="flex items-center gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300">
+        <div className="flex items-center gap-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-success">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{actionSuccess}</span>
         </div>
       )}
 
       {actionError && (
-        <div className="flex items-start gap-2.5 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
+        <div className="flex items-start gap-2.5 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-sm text-danger">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{actionError}</span>
         </div>
       )}
 
-      {tab === 'requests' ? (
+      {!['requests', 'organizations'].includes(tab) ? (
+        <AdminOverview key={tab} tab={tab} />
+      ) : tab === 'requests' ? (
         <div className="space-y-4">
           <div className="flex flex-wrap gap-2">
             {FILTERS.map((f) => (
@@ -343,10 +330,10 @@ export function AdminPage() {
                 key={f.key || 'all'}
                 type="button"
                 onClick={() => setStatusFilter(f.key)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                   statusFilter === f.key
-                    ? 'bg-blue-600/20 border border-blue-500/40 text-blue-300'
-                    : 'border border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                    ? 'bg-teal-600/20 border border-teal-500/40 text-brand'
+                    : 'border border-line bg-surface text-muted hover:text-ink'
                 }`}
               >
                 {f.label}
@@ -357,9 +344,9 @@ export function AdminPage() {
           <div className="grid gap-6 lg:grid-cols-5">
             <div className="lg:col-span-2 space-y-2.5">
               {loadingReqs ? (
-                <div className="h-40 rounded-xl border border-slate-800 bg-slate-900/60 animate-pulse" />
+                <div className="h-40 rounded-md border border-line bg-surface animate-pulse" />
               ) : requests.length === 0 ? (
-                <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-6 text-center text-sm text-slate-400">
+                <div className="rounded-md border border-line bg-surface p-6 text-center text-sm text-muted">
                   No {statusFilter || ''} requests found.
                 </div>
               ) : (
@@ -372,29 +359,29 @@ export function AdminPage() {
                       setActionError('')
                       setReviewNotes('')
                     }}
-                    className={`w-full text-left rounded-xl border p-4 transition-colors cursor-pointer ${
+                    className={`w-full text-left rounded-md border p-4 transition-colors cursor-pointer ${
                       selectedReq?.id === req.id
-                        ? 'border-blue-500/60 bg-slate-900'
-                        : 'border-slate-800 bg-slate-900/50 hover:border-slate-700'
+                        ? 'border-teal-500/60 bg-surface'
+                        : 'border-line bg-surface hover:border-line'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-white truncate">
+                      <span className="font-medium text-ink truncate">
                         {req.organization_name}
                       </span>
                       <span
                         className={`text-xs capitalize ${
                           req.status === 'approved'
-                            ? 'text-emerald-400'
+                            ? 'text-success'
                             : req.status === 'rejected'
-                              ? 'text-red-400'
-                              : 'text-amber-400'
+                              ? 'text-danger'
+                              : 'text-warning'
                         }`}
                       >
                         {req.status}
                       </span>
                     </div>
-                    <p className="mt-1 text-xs text-slate-400 truncate">
+                    <p className="mt-1 text-xs text-muted truncate">
                       {req.official_email} · User {req.requested_by_user_id}
                     </p>
                   </button>
@@ -404,24 +391,24 @@ export function AdminPage() {
 
             <div className="lg:col-span-3">
               {selectedReq ? (
-                <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 space-y-5">
-                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
+                <div className="rounded-md border border-line bg-surface p-6 space-y-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
                     <div>
-                      <h2 className="text-xl font-semibold text-white">
+                      <h2 className="text-xl font-semibold text-ink">
                         {selectedReq.organization_name}
                       </h2>
-                      <p className="mt-1 text-xs text-slate-400">
+                      <p className="mt-1 text-xs text-muted">
                         {selectedReq.organization_type} ·{' '}
                         {selectedReq.official_email}
                       </p>
                     </div>
-                    <span className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs capitalize text-slate-200">
+                    <span className="inline-flex items-center gap-1 rounded-md border border-line bg-soft px-2.5 py-1 text-xs capitalize text-ink">
                       {selectedReq.status === 'approved' ? (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-success" />
                       ) : selectedReq.status === 'rejected' ? (
-                        <XCircle className="h-3.5 w-3.5 text-red-400" />
+                        <XCircle className="h-3.5 w-3.5 text-danger" />
                       ) : (
-                        <Clock className="h-3.5 w-3.5 text-amber-400" />
+                        <Clock className="h-3.5 w-3.5 text-warning" />
                       )}
                       {selectedReq.status}
                     </span>
@@ -429,42 +416,40 @@ export function AdminPage() {
 
                   <dl className="grid gap-3 sm:grid-cols-2 text-sm">
                     <div>
-                      <dt className="text-xs uppercase tracking-wider text-slate-500">
+                      <dt className="text-xs uppercase tracking-wider text-muted">
                         Requested By
                       </dt>
-                      <dd className="mt-1 font-mono text-xs text-blue-300">
+                      <dd className="mt-1 font-mono text-xs text-brand">
                         {selectedReq.requested_by_user_id}
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-xs uppercase tracking-wider text-slate-500">
+                      <dt className="text-xs uppercase tracking-wider text-muted">
                         Contact
                       </dt>
-                      <dd className="mt-1 text-slate-200">
+                      <dd className="mt-1 text-ink">
                         {selectedReq.contact_person || '—'} (
                         {selectedReq.designation})
                       </dd>
                     </div>
                     <div className="sm:col-span-2">
-                      <dt className="text-xs uppercase tracking-wider text-slate-500">
+                      <dt className="text-xs uppercase tracking-wider text-muted">
                         Description
                       </dt>
-                      <dd className="mt-1 text-slate-300">
+                      <dd className="mt-1 text-muted">
                         {selectedReq.description || '—'}
                       </dd>
                     </div>
                     <div className="sm:col-span-2">
-                      <dt className="text-xs uppercase tracking-wider text-slate-500">
+                      <dt className="text-xs uppercase tracking-wider text-muted">
                         Reason for Requesting Access
                       </dt>
-                      <dd className="mt-1 text-slate-300">
-                        {selectedReq.purpose}
-                      </dd>
+                      <dd className="mt-1 text-muted">{selectedReq.purpose}</dd>
                     </div>
                   </dl>
 
                   {selectedReq.approved_organization_id && (
-                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+                    <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-success">
                       Provisioned:{' '}
                       <span className="font-mono font-semibold">
                         {selectedReq.approved_organization_id}
@@ -477,11 +462,11 @@ export function AdminPage() {
                   )}
 
                   {selectedReq.status === 'pending' ? (
-                    <div className="space-y-3 border-t border-slate-800 pt-4">
+                    <div className="space-y-3 border-t border-line pt-4">
                       <div>
                         <label
                           htmlFor="admin-review-notes"
-                          className="mb-1.5 block text-xs font-medium text-slate-300"
+                          className="mb-1.5 block text-xs font-medium text-muted"
                         >
                           Review Notes / Optional Rejection Reason
                         </label>
@@ -491,7 +476,7 @@ export function AdminPage() {
                           value={reviewNotes}
                           onChange={(e) => setReviewNotes(e.target.value)}
                           placeholder="Optional notes or rejection reason..."
-                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                          className="w-full rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink placeholder-muted focus:border-teal-500 focus-visible:outline-brand focus:ring-1 focus:ring-teal-500"
                         />
                       </div>
                       <div className="flex flex-wrap gap-3">
@@ -516,21 +501,21 @@ export function AdminPage() {
                           disabled={acting}
                           onClick={handleReject}
                         >
-                          <XCircle className="h-4 w-4 text-red-400" />
+                          <XCircle className="h-4 w-4 text-danger" />
                           <span>Reject Request</span>
                         </Button>
                       </div>
                     </div>
                   ) : (
                     selectedReq.review_notes && (
-                      <div className="border-t border-slate-800 pt-4 text-xs text-slate-400">
+                      <div className="border-t border-line pt-4 text-xs text-muted">
                         Review notes: {selectedReq.review_notes}
                       </div>
                     )
                   )}
                 </div>
               ) : (
-                <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-10 text-center text-sm text-slate-500">
+                <div className="rounded-md border border-line bg-surface p-10 text-center text-sm text-muted">
                   Select a request to inspect details.
                 </div>
               )}
@@ -541,9 +526,9 @@ export function AdminPage() {
         <div className="grid gap-6 lg:grid-cols-5">
           <div className="lg:col-span-2 space-y-2.5">
             {loadingOrgs ? (
-              <div className="h-40 rounded-xl border border-slate-800 bg-slate-900/60 animate-pulse" />
+              <div className="h-40 rounded-md border border-line bg-surface animate-pulse" />
             ) : orgs.length === 0 ? (
-              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-6 text-center text-sm text-slate-400">
+              <div className="rounded-md border border-line bg-surface p-6 text-center text-sm text-muted">
                 No approved organizations yet. Approve a pending request first.
               </div>
             ) : (
@@ -556,21 +541,21 @@ export function AdminPage() {
                     setActionError('')
                     setActionSuccess('')
                   }}
-                  className={`w-full text-left rounded-xl border p-4 transition-colors cursor-pointer ${
+                  className={`w-full text-left rounded-md border p-4 transition-colors cursor-pointer ${
                     selectedOrg?.organization_id === org.organization_id
-                      ? 'border-blue-500/60 bg-slate-900'
-                      : 'border-slate-800 bg-slate-900/50 hover:border-slate-700'
+                      ? 'border-teal-500/60 bg-surface'
+                      : 'border-line bg-surface hover:border-line'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-white truncate">
+                    <span className="font-medium text-ink truncate">
                       {org.name}
                     </span>
-                    <span className="font-mono text-xs text-blue-300">
+                    <span className="font-mono text-xs text-brand">
                       {org.organization_id}
                     </span>
                   </div>
-                  <p className="mt-1 text-xs text-slate-400">
+                  <p className="mt-1 text-xs text-muted">
                     Tenant {org.tenant_id} · {org.member_count}{' '}
                     {org.member_count === 1 ? 'member' : 'members'}
                   </p>
@@ -582,40 +567,73 @@ export function AdminPage() {
           <div className="lg:col-span-3 space-y-5">
             {selectedOrg ? (
               <>
-                <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-4">
+                <div className="rounded-md border border-line bg-surface p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
                     <div>
-                      <h2 className="text-xl font-semibold text-white">
+                      <h2 className="text-xl font-semibold text-ink">
                         {selectedOrg.name}
                       </h2>
-                      <p className="mt-1 text-xs text-slate-400">
+                      <p className="mt-1 text-xs text-muted">
                         {selectedOrg.organization_type} ·{' '}
                         {selectedOrg.official_email}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      <span className="rounded-md border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 font-mono text-xs text-blue-300">
+                      <span className="rounded-md border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 font-mono text-xs text-brand">
                         {selectedOrg.organization_id}
                       </span>
-                      <span className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 font-mono text-xs text-slate-300">
+                      <span className="rounded-md border border-line bg-soft px-2 py-0.5 font-mono text-xs text-muted">
                         {selectedOrg.tenant_id}
                       </span>
                     </div>
                   </div>
 
+                  <button
+                    className="btn"
+                    onClick={async () => {
+                      const state =
+                        selectedOrg.status === 'active' ? 'suspended' : 'active'
+                      if (
+                        !confirm(
+                          'Set ' + selectedOrg.name + ' to ' + state + '?',
+                        )
+                      )
+                        return
+                      try {
+                        await api.patch(
+                          '/api/admin/organizations/' +
+                            selectedOrg.organization_id +
+                            '/status?state=' +
+                            state,
+                        )
+                        await Promise.all([
+                          loadOrgsAndUsers(),
+                          refreshOrganizations(),
+                        ])
+                      } catch (err) {
+                        setActionError(err.message)
+                      }
+                    }}
+                  >
+                    {selectedOrg.status === 'active'
+                      ? 'Suspend organization'
+                      : 'Reactivate organization'}
+                  </button>
                   <form
                     onSubmit={handleAddMember}
-                    className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4"
+                    className="space-y-3 rounded-md border border-line bg-canvas p-4"
                   >
-                    <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-slate-400">
-                      <UserPlus className="h-3.5 w-3.5 text-blue-400" />
-                      <span>Add Existing User to {selectedOrg.organization_id}</span>
+                    <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-muted">
+                      <UserPlus className="h-3.5 w-3.5 text-brand" />
+                      <span>
+                        Add Existing User to {selectedOrg.organization_id}
+                      </span>
                     </div>
                     <div className="flex flex-col gap-2.5 sm:flex-row">
                       <select
                         value={selectedUserId}
                         onChange={(e) => setSelectedUserId(e.target.value)}
-                        className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
+                        className="flex-1 rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-teal-500 focus-visible:outline-brand"
                       >
                         {registeredUsers.map((u) => (
                           <option key={u.id} value={u.id}>
@@ -626,7 +644,7 @@ export function AdminPage() {
                       <select
                         value={selectedRole}
                         onChange={(e) => setSelectedRole(e.target.value)}
-                        className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
+                        className="rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink focus:border-teal-500 focus-visible:outline-brand"
                       >
                         {MEMBER_ROLES.map((r) => (
                           <option key={r} value={r}>
@@ -651,27 +669,27 @@ export function AdminPage() {
                   </form>
 
                   <div>
-                    <div className="mb-3 flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-slate-400">
-                      <Users className="h-3.5 w-3.5 text-blue-400" />
+                    <div className="mb-3 flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-muted">
+                      <Users className="h-3.5 w-3.5 text-brand" />
                       <span>Members ({members.length})</span>
                     </div>
                     {loadingMembers ? (
-                      <div className="h-24 rounded-xl bg-slate-800/50 animate-pulse" />
+                      <div className="h-24 rounded-md bg-soft animate-pulse" />
                     ) : (
-                      <div className="divide-y divide-slate-800/70 rounded-xl border border-slate-800 bg-slate-950/40">
+                      <div className="divide-y divide-line rounded-md border border-line bg-canvas">
                         {members.map((m) => (
                           <div
                             key={m.user_id}
                             className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
                           >
                             <div>
-                              <div className="font-medium text-white">
+                              <div className="font-medium text-ink">
                                 {m.full_name}{' '}
-                                <span className="font-mono text-xs text-blue-300">
+                                <span className="font-mono text-xs text-brand">
                                   ({m.user_id})
                                 </span>
                               </div>
-                              <div className="text-xs text-slate-400">
+                              <div className="text-xs text-muted">
                                 {m.email}
                               </div>
                             </div>
@@ -682,7 +700,7 @@ export function AdminPage() {
                                 onChange={(e) =>
                                   handleRoleChange(m.user_id, e.target.value)
                                 }
-                                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-white focus:border-blue-500 focus:outline-none"
+                                className="rounded-md border border-line bg-surface px-2.5 py-1 text-xs text-ink focus:border-teal-500 focus-visible:outline-brand"
                               >
                                 {MEMBER_ROLES.map((r) => (
                                   <option key={r} value={r}>
@@ -695,7 +713,7 @@ export function AdminPage() {
                                 onClick={() =>
                                   handleRemoveMember(m.user_id, m.full_name)
                                 }
-                                className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-red-400 hover:bg-red-500/10 cursor-pointer"
+                                className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-danger hover:bg-red-500/10 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                                 Remove
@@ -709,7 +727,7 @@ export function AdminPage() {
                 </div>
               </>
             ) : (
-              <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-10 text-center text-sm text-slate-500">
+              <div className="rounded-md border border-line bg-surface p-10 text-center text-sm text-muted">
                 Select an approved organization to manage its members.
               </div>
             )}
