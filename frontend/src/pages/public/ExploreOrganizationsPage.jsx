@@ -115,7 +115,7 @@ export function Directory() {
                 <div className="growcol">
                   <strong>{org.name}</strong>
                   <p className="muted">
-                    {org.industry || org.organization_type}
+                    Verified / {org.industry || org.organization_type}
                   </p>
                 </div>
                 <span>{org.published_document_count}</span>
@@ -143,7 +143,7 @@ export function Directory() {
                   </button>
                 ) : (
                   <p>
-                    Approved organizations appear here when they enable
+                    Verified organizations appear here when they enable
                     discovery.
                   </p>
                 )}
