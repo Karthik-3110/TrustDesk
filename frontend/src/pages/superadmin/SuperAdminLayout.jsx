@@ -14,7 +14,12 @@ import {
 
 const NAV_ITEMS = [
   { key: 'overview', label: 'Overview', Icon: LayoutDashboard },
-  { key: 'approvals', label: 'Organization approvals', Icon: ClipboardCheck },
+  {
+    key: 'approvals',
+    label: 'Applications & verification',
+    Icon: ClipboardCheck,
+  },
+  { key: 'reports', label: 'Reported organizations', Icon: ShieldCheck },
   { key: 'organizations', label: 'Organizations', Icon: Building2 },
   { key: 'users', label: 'Platform users', Icon: Users },
   { key: 'screening', label: 'Document screening', Icon: ShieldCheck },
@@ -22,7 +27,12 @@ const NAV_ITEMS = [
   { key: 'settings', label: 'Platform settings', Icon: Settings2 },
 ]
 
-export function SuperAdminLayout({ activeTab, onSelectTab, onLogout, children }) {
+export function SuperAdminLayout({
+  activeTab,
+  onSelectTab,
+  onLogout,
+  children,
+}) {
   const [open, setOpen] = useState(false)
 
   return (
