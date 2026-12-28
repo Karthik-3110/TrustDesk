@@ -1,16 +1,13 @@
-import logging
 from dataclasses import dataclass
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Request, Depends, HTTPException, status
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user
 from app.db.database import get_db
 from app.db.models import Membership, Tenant, User
 
-logger = logging.getLogger("trustdesk.tenant")
 
 
 @dataclass(frozen=True)
@@ -36,6 +33,7 @@ def apply_transaction_tenant_context(
 
 def require_organization_membership(
     organization_id: str,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> OrganizationAccess:
@@ -50,27 +48,18 @@ def require_organization_membership(
             detail="You do not have access to this organization.",
         )
 
-    try:
-        row = (
-            db.query(Tenant, Membership)
-            .join(Membership, Membership.tenant_id == Tenant.id)
-            .filter(
-                Tenant.organization_id == cleaned_org_id,
-                Tenant.status == "active",
-                Membership.user_id == current_user.id,
-                Membership.status == "active",
-            )
-            .first()
+    row = (
+        db.query(Tenant, Membership)
+        .join(Membership, Membership.tenant_id == Tenant.id)
+        .filter(
+            Tenant.organization_id == cleaned_org_id,
+            Tenant.status == "active",
+            Membership.user_id == current_user.id,
+            Membership.status == "active",
         )
-    except SQLAlchemyError as exc:
-        logger.error(
-            "Database error verifying organization membership: %s",
-            type(exc).__name__,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while verifying organization access.",
-        ) from exc
+        .with_for_update(read=request.method == "GET", of=(Tenant, Membership))
+        .first()
+    )
 
     if row is None:
         raise HTTPException(
@@ -79,16 +68,12 @@ def require_organization_membership(
         )
 
     tenant, membership = row
-    try:
-        apply_transaction_tenant_context(
-            db,
-            tenant_id=tenant.id,
-            organization_id=tenant.organization_id,
-            user_id=current_user.id,
-        )
-    except SQLAlchemyError as exc:
-        db.rollback()
-        raise HTTPException(503, "Could not verify workspace access.") from exc
+    apply_transaction_tenant_context(
+        db,
+        tenant_id=tenant.id,
+        organization_id=tenant.organization_id,
+        user_id=current_user.id,
+    )
 
     return OrganizationAccess(
         tenant=tenant,
@@ -109,13 +94,38 @@ def require_organization_owner(
     return access
 
 
-def require_organization_publisher(
-    access: OrganizationAccess = Depends(require_organization_membership),
-) -> OrganizationAccess:
-    """Restrict publishing/profile/category management to owners and admins."""
-    if access.membership.role not in {"owner", "admin"}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only organization owners or admins can perform this action.",
-        )
-    return access
+BASE = {"organization.read", "members.read", "documents.read"}
+MANAGE = BASE | {
+    "organization.update",
+    "members.invite",
+    "members.remove",
+    "roles.assign",
+    "documents.upload",
+    "documents.update",
+    "documents.delete",
+    "documents.review",
+    "documents.publish",
+    "sentinel.read",
+    "audit.read",
+}
+PERMISSIONS = {
+    "owner": MANAGE | {"ownership.transfer", "admins.manage"},
+    "admin": MANAGE,
+    "publisher": BASE | {"documents.publish", "sentinel.read"},
+    "document_manager": BASE | {"documents.upload", "documents.update", "sentinel.read"},
+    "reviewer": BASE | {"documents.review", "sentinel.read"},
+    "member": BASE | {"documents.upload"},
+}
+ASSIGNABLE = set(PERMISSIONS) - {"owner"}
+
+
+def permitted(permission):
+    def authorize(access: OrganizationAccess = Depends(require_organization_membership)):
+        if permission not in PERMISSIONS.get(access.membership.role, set()):
+            raise HTTPException(403, "Missing permission: " + permission)
+        return access
+
+    return authorize
+
+
+require_organization_publisher = permitted("documents.publish")
