@@ -1,7 +1,7 @@
 import logging
 
 from fastapi import HTTPException, status
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.security import FirebaseClaims
@@ -22,16 +22,9 @@ def sync_user_from_firebase(db: Session, claims: FirebaseClaims) -> User:
     Find or create a PostgreSQL User record keyed by Firebase UID.
     Handles concurrent logins safely and never overwrites roles or memberships.
     """
-    try:
-        existing_user = (
-            db.query(User).filter(User.firebase_uid == claims.uid).first()
-        )
-    except SQLAlchemyError as exc:
-        logger.error("PostgreSQL query failed during auth sync: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while querying user profile.",
-        ) from exc
+    existing_user = (
+        db.query(User).filter(User.firebase_uid == claims.uid).first()
+    )
 
     if existing_user is not None:
         if not existing_user.is_active:
@@ -80,25 +73,11 @@ def sync_user_from_firebase(db: Session, claims: FirebaseClaims) -> User:
                     status_code=status.HTTP_409_CONFLICT,
                     detail="User profile update conflicted with an existing record.",
                 ) from exc
-            except SQLAlchemyError as exc:
-                db.rollback()
-                logger.error("Database error updating user uid=%s: %s", claims.uid, type(exc).__name__)
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Database error while updating user profile.",
-                ) from exc
 
         return existing_user
 
     # Prevent silent account linking across different Firebase UIDs sharing an email
-    try:
-        email_conflict = db.query(User).filter(User.email == claims.email).first()
-    except SQLAlchemyError as exc:
-        logger.error("PostgreSQL email uniqueness check failed: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database unavailable while validating email uniqueness.",
-        ) from exc
+    email_conflict = db.query(User).filter(User.email == claims.email).first()
 
     if email_conflict is not None:
         logger.warning(
@@ -136,10 +115,3 @@ def sync_user_from_firebase(db: Session, claims: FirebaseClaims) -> User:
             status_code=status.HTTP_409_CONFLICT,
             detail="User account already exists.",
         )
-    except SQLAlchemyError as exc:
-        db.rollback()
-        logger.error("Database error creating user uid=%s: %s", claims.uid, type(exc).__name__)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database error while creating user profile.",
-        ) from exc
