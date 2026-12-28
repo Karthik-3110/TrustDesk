@@ -1,3 +1,4 @@
+from trust_helpers import admin_headers, ready
 import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
@@ -5,7 +6,6 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from app.core.config import settings
 from app.db.database import SessionLocal
 from app.db.models import (
     AuditLog,
@@ -47,6 +47,12 @@ def _cleanup(
     try:
         if request_ids:
             req_uuids = [uuid.UUID(r) for r in request_ids]
+            from app.db.models import Challenge, Notification
+
+            db.query(Challenge).filter(Challenge.request_id.in_(req_uuids)).delete()
+            db.query(Notification).filter(
+                Notification.user_id.in_(db.query(User.id).filter(User.firebase_uid.in_(user_uids)))
+            ).delete(synchronize_session=False)
             db.query(OrganizationRequest).filter(
                 OrganizationRequest.id.in_(req_uuids)
             ).delete(synchronize_session=False)
@@ -110,8 +116,6 @@ def test_in_app_invitations_and_owner_member_management():
 
     created_requests: list[str] = []
     created_tenants: list[str] = []
-    original_superadmin_uid = settings.superadmin_firebase_uid
-    settings.superadmin_firebase_uid = superadmin["firebase_uid"]
 
     def fake_verify(token: str) -> dict:
         uid = token.removeprefix("token-")
@@ -124,7 +128,7 @@ def test_in_app_invitations_and_owner_member_management():
 
     try:
         with patch("app.core.security.verify_firebase_id_token", side_effect=fake_verify):
-            h_super = {"Authorization": f"Bearer token-{superadmin['firebase_uid']}"}
+            h_super = admin_headers(client)
             h_oa = {"Authorization": f"Bearer token-{owner_a['firebase_uid']}"}
             h_ob = {"Authorization": f"Bearer token-{owner_b['firebase_uid']}"}
             h_inv = {"Authorization": f"Bearer token-{invitee['firebase_uid']}"}
@@ -159,6 +163,8 @@ def test_in_app_invitations_and_owner_member_management():
             assert req_b.status_code == 201
             created_requests.append(req_b.json()["id"])
 
+            for rid, h in zip(created_requests, [h_oa, h_ob]):
+                ready(client, rid, h, h_super)
             app_a = client.post(
                 f"/api/admin/organization-requests/{req_a.json()['id']}/approve",
                 headers=h_super,
@@ -258,7 +264,7 @@ def test_in_app_invitations_and_owner_member_management():
                 == 403
             )
             assert client.get(f"/api/organizations/{org_a_id}/invitations", headers=h_ob).status_code == 403
-            assert client.get("/api/admin/organization-requests", headers=h_oa).status_code == 403
+            assert client.get("/api/admin/organization-requests", headers=h_oa).status_code == 401
 
             # 8. Owner A changes invitee's role and removes invitee
             role_res = client.patch(
@@ -295,7 +301,6 @@ def test_in_app_invitations_and_owner_member_management():
                 db.close()
             assert client.post(f"/api/me/invitations/{exp_id}/accept", headers=h_out).status_code == 410
     finally:
-        settings.superadmin_firebase_uid = original_superadmin_uid
         _cleanup(
             request_ids=created_requests,
             tenant_ids=created_tenants,
