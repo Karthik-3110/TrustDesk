@@ -1,3 +1,4 @@
+import { Verification, Reports } from './Verification'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -30,10 +31,17 @@ import {
   saUpdateMemberRole,
   saUpdateOrganizationStatus,
   saUpdateSettings,
+  saVerifyOrganization,
 } from '../../services/api/superadmin'
 import { SuperAdminLayout } from './SuperAdminLayout'
 
-const MEMBER_ROLES = ['owner', 'admin', 'reviewer', 'member']
+const MEMBER_ROLES = [
+  'document_manager',
+  'publisher',
+  'admin',
+  'reviewer',
+  'member',
+]
 const REQ_FILTERS = [
   { key: '', label: 'All' },
   { key: 'pending', label: 'Pending' },
@@ -172,14 +180,25 @@ export function SuperAdminDashboardPage() {
     } catch (err) {
       handleSessionError(err)
     }
-  }, [authChecked, tab, statusFilter, activityPage, securityOnly, handleSessionError])
+  }, [
+    authChecked,
+    tab,
+    statusFilter,
+    activityPage,
+    securityOnly,
+    handleSessionError,
+  ])
 
   useEffect(() => {
     loadTabData()
   }, [loadTabData])
 
   useEffect(() => {
-    if (authChecked && tab === 'organizations' && selectedOrg?.organization_id) {
+    if (
+      authChecked &&
+      tab === 'organizations' &&
+      selectedOrg?.organization_id
+    ) {
       saFetchOrganizationMembers(selectedOrg.organization_id)
         .then(setMembers)
         .catch(handleSessionError)
@@ -193,7 +212,8 @@ export function SuperAdminDashboardPage() {
 
   async function handleApprove() {
     if (!selectedReq) return
-    if (!window.confirm('Approve this organization and create its workspace?')) return
+    if (!window.confirm('Approve this organization and create its workspace?'))
+      return
     setBusy(true)
     setError('')
     setSuccess('')
@@ -242,7 +262,9 @@ export function SuperAdminDashboardPage() {
         website: newOrg.website.trim() || null,
         description: newOrg.description.trim() || null,
       })
-      setSuccess(`Created organization ${created.name} (${created.organization_id}).`)
+      setSuccess(
+        `Created organization ${created.name} (${created.organization_id}).`,
+      )
       setNewOrg({
         name: '',
         organization_type: 'Enterprise',
@@ -259,8 +281,22 @@ export function SuperAdminDashboardPage() {
     }
   }
 
-  async function handleToggleOrgStatus(org) {
-    const next = org.status === 'active' ? 'suspended' : 'active'
+  async function handleVerifyOrg(org) {
+    if (!window.confirm(`Mark ${org.name} (${org.organization_id}) as manually verified?`)) return
+    setError('')
+    try {
+      await saVerifyOrganization(org.organization_id)
+      setSuccess(`${org.name} is now verified and active.`)
+      await loadTabData()
+    } catch (err) {
+      handleSessionError(err)
+    }
+  }
+
+  async function handleToggleOrgStatus(
+    org,
+    next = org.status === 'active' ? 'suspended' : 'active',
+  ) {
     if (!window.confirm(`Set ${org.name} to ${next}?`)) return
     setError('')
     try {
@@ -283,7 +319,7 @@ export function SuperAdminDashboardPage() {
         user_id: selectedUserId,
         role: selectedRole,
       })
-      setSuccess(`Added ${added.full_name} as ${added.role}.`)
+      setSuccess(`Invited ${added.full_name} as ${added.role}.`)
       setMembers(await saFetchOrganizationMembers(selectedOrg.organization_id))
       await loadTabData()
     } catch (err) {
@@ -306,7 +342,10 @@ export function SuperAdminDashboardPage() {
   }
 
   async function handleRemoveMember(userId, fullName) {
-    if (!selectedOrg || !window.confirm(`Remove ${fullName} from ${selectedOrg.name}?`)) {
+    if (
+      !selectedOrg ||
+      !window.confirm(`Remove ${fullName} from ${selectedOrg.name}?`)
+    ) {
       return
     }
     setError('')
@@ -357,19 +396,33 @@ export function SuperAdminDashboardPage() {
 
         {tab === 'overview' && overview && (
           <div className="space-y-5">
-            <h1 className="text-2xl font-semibold text-ink">Platform Overview</h1>
+            <h1 className="text-2xl font-semibold text-ink">
+              Platform Overview
+            </h1>
             <div className="grid gap-4 sm:grid-cols-3">
               <div className="rounded-md border border-line bg-surface p-5">
-                <p className="text-xs uppercase tracking-wider text-muted">Organizations</p>
-                <p className="mt-2 text-2xl font-semibold text-ink">{overview.organizations}</p>
+                <p className="text-xs uppercase tracking-wider text-muted">
+                  Organizations
+                </p>
+                <p className="mt-2 text-2xl font-semibold text-ink">
+                  {overview.organizations}
+                </p>
               </div>
               <div className="rounded-md border border-line bg-surface p-5">
-                <p className="text-xs uppercase tracking-wider text-muted">Pending Approvals</p>
-                <p className="mt-2 text-2xl font-semibold text-warning">{overview.pending}</p>
+                <p className="text-xs uppercase tracking-wider text-muted">
+                  Pending Approvals
+                </p>
+                <p className="mt-2 text-2xl font-semibold text-warning">
+                  {overview.pending}
+                </p>
               </div>
               <div className="rounded-md border border-line bg-surface p-5">
-                <p className="text-xs uppercase tracking-wider text-muted">Platform Users</p>
-                <p className="mt-2 text-2xl font-semibold text-ink">{overview.users}</p>
+                <p className="text-xs uppercase tracking-wider text-muted">
+                  Platform Users
+                </p>
+                <p className="mt-2 text-2xl font-semibold text-ink">
+                  {overview.users}
+                </p>
               </div>
             </div>
           </div>
@@ -377,13 +430,18 @@ export function SuperAdminDashboardPage() {
 
         {tab === 'screening' && overview && (
           <div className="space-y-5">
-            <h1 className="text-2xl font-semibold text-ink">Document Screening</h1>
+            <h1 className="text-2xl font-semibold text-ink">
+              Document Screening
+            </h1>
             <div className="rounded-md border border-line bg-surface p-5 space-y-3">
               {Object.keys(overview.screening).length === 0 ? (
                 <p className="text-sm text-muted">No scans recorded yet.</p>
               ) : (
                 Object.entries(overview.screening).map(([status, count]) => (
-                  <div key={status} className="flex items-center justify-between border-b border-line pb-2 last:border-b-0 last:pb-0">
+                  <div
+                    key={status}
+                    className="flex items-center justify-between border-b border-line pb-2 last:border-b-0 last:pb-0"
+                  >
                     <span className={'status ' + status}>
                       {status.replaceAll('_', ' ')}
                     </span>
@@ -397,7 +455,9 @@ export function SuperAdminDashboardPage() {
 
         {tab === 'settings' && overview && (
           <div className="space-y-5">
-            <h1 className="text-2xl font-semibold text-ink">Platform Settings</h1>
+            <h1 className="text-2xl font-semibold text-ink">
+              Platform Settings
+            </h1>
             <div className="rounded-md border border-line bg-surface p-6 space-y-4">
               <label className="flex items-center gap-2.5 text-sm text-ink cursor-pointer">
                 <input
@@ -427,20 +487,25 @@ export function SuperAdminDashboardPage() {
               </label>
               <div className="border-t border-line pt-4 text-sm text-muted space-y-1">
                 <p>
-                  Upload limit: {overview.limits.upload_mb} MB · {overview.limits.files} files per queue
+                  Upload limit: {overview.limits.upload_mb} MB ·{' '}
+                  {overview.limits.files} files per queue
                 </p>
                 <p>
-                  Super Admin session max: {Math.round(overview.limits.session_seconds / 60)} min · Idle timeout:{' '}
-                  {Math.round(overview.limits.idle_seconds / 60)} min
+                  Super Admin session max:{' '}
+                  {Math.round(overview.limits.session_seconds / 60)} min · Idle
+                  timeout: {Math.round(overview.limits.idle_seconds / 60)} min
                 </p>
               </div>
             </div>
           </div>
         )}
 
+        {tab === 'reports' && <Reports />}
         {tab === 'approvals' && (
           <div className="space-y-4">
-            <h1 className="text-2xl font-semibold text-ink">Organization Approvals</h1>
+            <h1 className="text-2xl font-semibold text-ink">
+              Verification center
+            </h1>
             <div className="flex flex-wrap gap-2">
               {REQ_FILTERS.map((f) => (
                 <button
@@ -482,7 +547,9 @@ export function SuperAdminDashboardPage() {
                         <span className="font-medium text-ink truncate">
                           {req.organization_name}
                         </span>
-                        <span className="text-xs capitalize text-muted">{req.status}</span>
+                        <span className="text-xs capitalize text-muted">
+                          {req.stage.replaceAll('_', ' ')}
+                        </span>
                       </div>
                       <p className="mt-1 text-xs text-muted truncate">
                         {req.official_email} · {req.requested_by_user_id}
@@ -500,7 +567,8 @@ export function SuperAdminDashboardPage() {
                           {selectedReq.organization_name}
                         </h2>
                         <p className="text-xs text-muted">
-                          {selectedReq.organization_type} · {selectedReq.official_email}
+                          {selectedReq.organization_type} ·{' '}
+                          {selectedReq.official_email}
                         </p>
                       </div>
                       <span className="inline-flex items-center gap-1 rounded-md border border-line bg-soft px-2.5 py-1 text-xs capitalize text-ink">
@@ -514,36 +582,12 @@ export function SuperAdminDashboardPage() {
                         {selectedReq.status}
                       </span>
                     </div>
-                    <p className="text-sm text-muted">{selectedReq.purpose}</p>
-                    {selectedReq.status === 'pending' && (
-                      <div className="space-y-3 border-t border-line pt-4">
-                        <textarea
-                          rows={2}
-                          value={reviewNotes}
-                          onChange={(e) => setReviewNotes(e.target.value)}
-                          placeholder="Optional review notes or rejection reason…"
-                          className="w-full rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink"
-                        />
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={handleApprove}
-                            className="btn primary"
-                          >
-                            Approve &amp; Provision
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={handleReject}
-                            className="btn"
-                          >
-                            Reject Request
-                          </button>
-                        </div>
-                      </div>
-                    )}
+                    <Verification
+                      key={selectedReq.id + selectedReq.stage}
+                      item={selectedReq}
+                      refresh={loadTabData}
+                      onMessage={(msg) => setSuccess(msg)}
+                    />
                   </div>
                 ) : (
                   <div className="rounded-md border border-line bg-surface p-10 text-center text-sm text-muted">
@@ -577,7 +621,9 @@ export function SuperAdminDashboardPage() {
                   required
                   placeholder="Organization name"
                   value={newOrg.name}
-                  onChange={(e) => setNewOrg((o) => ({ ...o, name: e.target.value }))}
+                  onChange={(e) =>
+                    setNewOrg((o) => ({ ...o, name: e.target.value }))
+                  }
                   className="rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink"
                 />
                 <input
@@ -594,14 +640,19 @@ export function SuperAdminDashboardPage() {
                   placeholder="Organization type"
                   value={newOrg.organization_type}
                   onChange={(e) =>
-                    setNewOrg((o) => ({ ...o, organization_type: e.target.value }))
+                    setNewOrg((o) => ({
+                      ...o,
+                      organization_type: e.target.value,
+                    }))
                   }
                   className="rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink"
                 />
                 <input
                   placeholder="Website (optional)"
                   value={newOrg.website}
-                  onChange={(e) => setNewOrg((o) => ({ ...o, website: e.target.value }))}
+                  onChange={(e) =>
+                    setNewOrg((o) => ({ ...o, website: e.target.value }))
+                  }
                   className="rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink"
                 />
                 <textarea
@@ -635,13 +686,16 @@ export function SuperAdminDashboardPage() {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-ink truncate">{org.name}</span>
+                      <span className="font-medium text-ink truncate">
+                        {org.name}
+                      </span>
                       <span className="font-mono text-xs text-brand">
                         {org.organization_id}
                       </span>
                     </div>
                     <p className="mt-1 text-xs text-muted">
-                      {org.status} · {org.member_count} member(s)
+                      {org.status} / {org.verification} · {org.member_count}{' '}
+                      member(s)
                     </p>
                   </button>
                 ))}
@@ -656,22 +710,46 @@ export function SuperAdminDashboardPage() {
                           {selectedOrg.name}
                         </h2>
                         <p className="text-xs text-muted">
-                          {selectedOrg.organization_id} / {selectedOrg.tenant_id} ·{' '}
-                          {selectedOrg.official_email}
+                          {selectedOrg.organization_id} /{' '}
+                          {selectedOrg.tenant_id} · {selectedOrg.official_email}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => handleToggleOrgStatus(selectedOrg)}
-                      >
-                        {selectedOrg.status === 'active'
-                          ? 'Suspend organization'
-                          : 'Reactivate organization'}
-                      </button>
+                      <div className="flex flex-wrap gap-2">
+                        {selectedOrg.verification !== 'verified' &&
+                          selectedOrg.status !== 'revoked' && (
+                            <button
+                              type="button"
+                              className="btn primary"
+                              onClick={() => handleVerifyOrg(selectedOrg)}
+                            >
+                              Verify organization
+                            </button>
+                          )}
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => handleToggleOrgStatus(selectedOrg)}
+                        >
+                          {selectedOrg.status === 'active'
+                            ? 'Suspend organization'
+                            : 'Reactivate organization'}
+                        </button>
+                      </div>
                     </div>
 
-                    <form onSubmit={handleAddMember} className="flex flex-col gap-2 sm:flex-row">
+                    <button
+                      className="btn danger"
+                      disabled={selectedOrg.status === 'revoked'}
+                      onClick={() =>
+                        handleToggleOrgStatus(selectedOrg, 'revoked')
+                      }
+                    >
+                      Revoke verification
+                    </button>
+                    <form
+                      onSubmit={handleAddMember}
+                      className="flex flex-col gap-2 sm:flex-row"
+                    >
                       <select
                         value={selectedUserId}
                         onChange={(e) => setSelectedUserId(e.target.value)}
@@ -694,9 +772,13 @@ export function SuperAdminDashboardPage() {
                           </option>
                         ))}
                       </select>
-                      <button type="submit" disabled={busy} className="btn primary">
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="btn primary"
+                      >
                         <UserPlus className="h-4 w-4" />
-                        Add
+                        Invite
                       </button>
                     </form>
 
@@ -718,10 +800,16 @@ export function SuperAdminDashboardPage() {
                           </div>
                           <div className="flex items-center gap-2">
                             <select
+                              disabled={m.role === 'owner'}
                               value={m.role}
-                              onChange={(e) => handleRoleChange(m.user_id, e.target.value)}
+                              onChange={(e) =>
+                                handleRoleChange(m.user_id, e.target.value)
+                              }
                               className="rounded-md border border-line bg-surface px-2 py-1 text-xs text-ink"
                             >
+                              {m.role === 'owner' && (
+                                <option value="owner">owner</option>
+                              )}
                               {MEMBER_ROLES.map((r) => (
                                 <option key={r} value={r}>
                                   {r}
@@ -730,7 +818,10 @@ export function SuperAdminDashboardPage() {
                             </select>
                             <button
                               type="button"
-                              onClick={() => handleRemoveMember(m.user_id, m.full_name)}
+                              disabled={m.role === 'owner'}
+                              onClick={() =>
+                                handleRemoveMember(m.user_id, m.full_name)
+                              }
                               className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-danger hover:bg-red-500/10 cursor-pointer"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
@@ -764,11 +855,16 @@ export function SuperAdminDashboardPage() {
                     .includes(userQuery.toLowerCase()),
                 )
                 .map((u) => (
-                  <div key={u.id} className="flex items-center justify-between px-4 py-3 text-sm">
+                  <div
+                    key={u.id}
+                    className="flex items-center justify-between px-4 py-3 text-sm"
+                  >
                     <div>
                       <p className="font-medium text-ink">
                         {u.full_name}{' '}
-                        <span className="font-mono text-xs text-brand">({u.id})</span>
+                        <span className="font-mono text-xs text-brand">
+                          ({u.id})
+                        </span>
                       </p>
                       <p className="text-xs text-muted">{u.email}</p>
                     </div>
@@ -799,10 +895,15 @@ export function SuperAdminDashboardPage() {
             </div>
             <div className="divide-y divide-line rounded-md border border-line bg-surface">
               {activity.length === 0 ? (
-                <p className="p-6 text-center text-sm text-muted">No events recorded.</p>
+                <p className="p-6 text-center text-sm text-muted">
+                  No events recorded.
+                </p>
               ) : (
                 activity.slice(0, 25).map((event, idx) => (
-                  <div key={idx} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+                  <div
+                    key={idx}
+                    className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm"
+                  >
                     <div>
                       <p className="font-medium text-ink">
                         {event.action.replaceAll(/[._]/g, ' ')}
