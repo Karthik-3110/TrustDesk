@@ -1,22 +1,13 @@
 import os
-from pathlib import Path
-
-from dotenv import load_dotenv
 from sqlalchemy import create_engine
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import sessionmaker
 
-from app.db.base import Base
+from app.db.base import Base as Base  # Re-exported for Alembic
 
 
-# Find TrustDesk backend and root directories
-BACKEND_DIR = Path(__file__).resolve().parents[2]
-PROJECT_ROOT = BACKEND_DIR.parent
-
-# Load backend/.env first, falling back to root .env for shared DB settings
-load_dotenv(BACKEND_DIR / ".env", override=True)
-load_dotenv(PROJECT_ROOT / ".env", override=False)
-
+# Configuration loads the shared environment once, with process variables first.
+from app.core.config import settings
 
 # Database configuration
 DB_NAME = os.getenv("POSTGRES_DB")
@@ -25,6 +16,9 @@ DB_PASSWORD = os.getenv("POSTGRES_PASSWORD")
 DB_HOST = os.getenv("POSTGRES_HOST", "localhost")
 DB_PORT = os.getenv("POSTGRES_PORT", "15432")
 
+
+if settings.app_env == "test" and not (DB_NAME or "").endswith("_test"):
+    raise RuntimeError("Test mode requires an isolated database ending in _test.")
 
 if not all([DB_NAME, DB_USER, DB_PASSWORD]):
     raise RuntimeError("Missing database configuration")
@@ -45,6 +39,8 @@ DATABASE_URL = URL.create(
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True,
+    hide_parameters=True,
+    connect_args={"connect_timeout": 8, "options": "-c statement_timeout=30000"},
 )
 
 
