@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import docx
-import fitz
+import pymupdf as fitz
 import torch
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
@@ -24,7 +24,7 @@ from app.db.models import (
 )
 from app.main import app
 from app.services.sentinel_service import sentinel_service
-from app.services.sentinel_v2_service import SentinelV2ModelError, sentinel_v2_service
+from app.services.sentinel_v2_service import sentinel_v2_service
 
 client = TestClient(app)
 
@@ -360,7 +360,7 @@ def test_v2_api_end_to_end_and_failure_no_fallback():
             assert r_inj.status_code == 201, r_inj.text
             d_inj = r_inj.json()
             assert re.match(r"^D\d{3,}$", d_inj["document_id"])
-            assert d_inj["model_version"] == "sentinel_distilbert_v2"
+            assert d_inj["model_version"] == settings.sentinel_v2_model_version
             assert d_inj["page_count"] == 2
             print(
                 f"\n  API multi-page PDF -> status={d_inj['scan_status']} risk={d_inj['risk_level']} "
@@ -372,7 +372,7 @@ def test_v2_api_end_to_end_and_failure_no_fallback():
             try:
                 row = db.query(Document).filter(Document.id == d_inj["document_id"]).first()
                 assert row is not None
-                assert row.model_version == "sentinel_distilbert_v2"
+                assert row.model_version == settings.sentinel_v2_model_version
             finally:
                 db.close()
 
@@ -392,7 +392,7 @@ def test_v2_api_end_to_end_and_failure_no_fallback():
                 headers=h_a,
             )
             assert r_docx.status_code == 201, r_docx.text
-            assert r_docx.json()["model_version"] == "sentinel_distilbert_v2"
+            assert r_docx.json()["model_version"] == settings.sentinel_v2_model_version
             assert r_docx.json()["extraction_status"] == "completed"
 
             # 3. Scanned PDF (image-only OCR)
@@ -403,7 +403,7 @@ def test_v2_api_end_to_end_and_failure_no_fallback():
                 headers=h_a,
             )
             assert r_img_pdf.status_code == 201, r_img_pdf.text
-            assert r_img_pdf.json()["model_version"] == "sentinel_distilbert_v2"
+            assert r_img_pdf.json()["model_version"] == settings.sentinel_v2_model_version
             assert r_img_pdf.json()["extraction_status"] == "completed"
 
             # 4. Image OCR (PNG)
@@ -414,7 +414,7 @@ def test_v2_api_end_to_end_and_failure_no_fallback():
                 headers=h_a,
             )
             assert r_png.status_code == 201, r_png.text
-            assert r_png.json()["model_version"] == "sentinel_distilbert_v2"
+            assert r_png.json()["model_version"] == settings.sentinel_v2_model_version
             assert r_png.json()["extraction_status"] == "completed"
 
             # 5. Empty & corrupt PDF -> REVIEW
@@ -457,7 +457,7 @@ def test_v2_api_end_to_end_and_failure_no_fallback():
             d_unavail = r_unavail.json()
             assert d_unavail["scan_status"] == "failed"
             assert d_unavail["risk_level"] == "REVIEW"
-            assert d_unavail["model_version"] == "sentinel_distilbert_v2"
+            assert d_unavail["model_version"] == settings.sentinel_v2_model_version
             assert d_unavail["safe_probability"] is None
             assert d_unavail["suspicious_probability"] is None
 
@@ -474,7 +474,7 @@ def test_v2_api_end_to_end_and_failure_no_fallback():
                 assert r_inc.status_code == 201
                 assert r_inc.json()["scan_status"] == "failed"
                 assert r_inc.json()["risk_level"] == "REVIEW"
-                assert r_inc.json()["model_version"] == "sentinel_distilbert_v2"
+                assert r_inc.json()["model_version"] == settings.sentinel_v2_model_version
     finally:
         sentinel_v2_service.load_model()
         settings.superadmin_firebase_uid = original_superadmin_uid

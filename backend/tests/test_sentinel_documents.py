@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import docx
-import fitz
+import pymupdf as fitz
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 from sqlalchemy import text
@@ -274,6 +274,8 @@ def test_sentinel_model_and_document_screening():
 
     created_requests: list[str] = []
     created_tenants: list[str] = []
+    original_version = settings.sentinel_active_version
+    settings.sentinel_active_version = "v1"
     original_superadmin_uid = settings.superadmin_firebase_uid
     settings.superadmin_firebase_uid = superadmin["firebase_uid"]
 
@@ -326,7 +328,7 @@ def test_sentinel_model_and_document_screening():
                 headers=h_super,
             ).json()
             org_a = app_a["approved_organization_id"]
-            org_b = app_b["approved_organization_id"]
+            assert org_a != app_b["approved_organization_id"]
             created_tenants.extend([app_a["approved_tenant_id"], app_b["approved_tenant_id"]])
 
             # 1. Normal business policy PDF -> Safe / LOW
@@ -495,6 +497,7 @@ def test_sentinel_model_and_document_screening():
             assert sentinel_service.is_loaded
     finally:
         sentinel_service.load_model()
+        settings.sentinel_active_version = original_version
         settings.superadmin_firebase_uid = original_superadmin_uid
         _cleanup(
             request_ids=created_requests,
