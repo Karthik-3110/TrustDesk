@@ -1,114 +1,232 @@
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { lazy, Suspense } from 'react'
+import { Link, Navigate, Route, Routes } from 'react-router-dom'
 import { ProtectedRoute } from '../components/auth/ProtectedRoute'
 import { MainLayout } from '../components/layout/MainLayout'
-import { LandingPage } from '../pages/public/LandingPage'
-import { ExploreOrganizationsPage } from '../pages/public/ExploreOrganizationsPage'
-import { PublicOrganizationPage } from '../pages/public/PublicOrganizationPage'
-import { PublicDocumentReaderPage } from '../pages/public/PublicDocumentReaderPage'
-import { Login } from '../pages/auth/Login'
-import { Register } from '../pages/auth/Register'
-import { ForgotPassword } from '../pages/auth/ForgotPassword'
-import { OrganizationPage } from '../pages/organization/OrganizationPage'
-import { OrganizationDocumentsPage } from '../pages/organization/OrganizationDocumentsPage'
-import { OrganizationMembersPage } from '../pages/organization/OrganizationMembersPage'
-import { RequestOrganizationPage } from '../pages/onboarding/RequestOrganizationPage'
-import { MyRequestsPage } from '../pages/onboarding/MyRequestsPage'
-import { RequestDetailPage } from '../pages/onboarding/RequestDetailPage'
-import { OutsiderPage } from '../pages/outsider/OutsiderPage'
-import { ProfilePage } from '../pages/profile/ProfilePage'
-import { AdminPage } from '../pages/admin/AdminPage'
+import { PendingInvitationsSection } from '../components/common/PendingInvitationsSection'
+import { useAuth } from '../hooks/useAuth'
+import { useOrganization } from '../hooks/useOrganization'
+
+const LandingPage = lazy(() =>
+  import('../pages/public/LandingPage').then((module) => ({
+    default: module.LandingPage,
+  })),
+)
+const ExploreOrganizationsPage = lazy(() =>
+  import('../pages/public/ExploreOrganizationsPage').then((module) => ({
+    default: module.ExploreOrganizationsPage,
+  })),
+)
+const PublicOrganizationPage = lazy(() =>
+  import('../pages/public/PublicOrganizationPage').then((module) => ({
+    default: module.PublicOrganizationPage,
+  })),
+)
+const PublicDocumentReaderPage = lazy(() =>
+  import('../pages/public/PublicDocumentReaderPage').then((module) => ({
+    default: module.PublicDocumentReaderPage,
+  })),
+)
+const Login = lazy(() =>
+  import('../pages/auth/Login').then((module) => ({ default: module.Login })),
+)
+const Register = lazy(() =>
+  import('../pages/auth/Register').then((module) => ({
+    default: module.Register,
+  })),
+)
+const ForgotPassword = lazy(() =>
+  import('../pages/auth/ForgotPassword').then((module) => ({
+    default: module.ForgotPassword,
+  })),
+)
+const OrganizationPage = lazy(() =>
+  import('../pages/organization/OrganizationPage').then((module) => ({
+    default: module.OrganizationPage,
+  })),
+)
+const OrganizationDocumentsPage = lazy(() =>
+  import('../pages/organization/OrganizationDocumentsPage').then((module) => ({
+    default: module.OrganizationDocumentsPage,
+  })),
+)
+const OrganizationMembersPage = lazy(() =>
+  import('../pages/organization/OrganizationMembersPage').then((module) => ({
+    default: module.OrganizationMembersPage,
+  })),
+)
+const RequestOrganizationPage = lazy(() =>
+  import('../pages/onboarding/RequestOrganizationPage').then((module) => ({
+    default: module.RequestOrganizationPage,
+  })),
+)
+const MyRequestsPage = lazy(() =>
+  import('../pages/onboarding/MyRequestsPage').then((module) => ({
+    default: module.MyRequestsPage,
+  })),
+)
+const RequestDetailPage = lazy(() =>
+  import('../pages/onboarding/RequestDetailPage').then((module) => ({
+    default: module.RequestDetailPage,
+  })),
+)
+const OutsiderPage = lazy(() =>
+  import('../pages/outsider/OutsiderPage').then((module) => ({
+    default: module.OutsiderPage,
+  })),
+)
+const ProfilePage = lazy(() =>
+  import('../pages/profile/ProfilePage').then((module) => ({
+    default: module.ProfilePage,
+  })),
+)
+const AdminPage = lazy(() =>
+  import('../pages/admin/AdminPage').then((module) => ({
+    default: module.AdminPage,
+  })),
+)
+const LibraryAssistant = lazy(() =>
+  import('../pages/public/LibraryAssistant').then((module) => ({
+    default: module.LibraryAssistant,
+  })),
+)
+const OrganizationCreatePage = lazy(() =>
+  import('../pages/organization/OrganizationCreatePage').then((module) => ({
+    default: module.OrganizationCreatePage,
+  })),
+)
+const PublicSettings = lazy(() =>
+  import('../pages/organization/PublicSettings').then((module) => ({
+    default: module.PublicSettings,
+  })),
+)
+
+function Denied() {
+  return (
+    <section className="page stack">
+      <h1>Access restricted</h1>
+      <p>You don’t have access to this page.</p>
+      <Link className="btn" to="/profile">
+        Go to profile
+      </Link>
+    </section>
+  )
+}
 
 export function AppRoutes() {
+  const { user, loading: restoring } = useAuth()
+  const { activeOrganization: org, loading } = useOrganization()
+  if (restoring)
+    return (
+      <p className="page" role="status">
+        Opening TrustDesk…
+      </p>
+    )
+  const account = (component) => <ProtectedRoute>{component}</ProtectedRoute>
+  const admin = (component) => (
+    <ProtectedRoute admin>
+      {user?.is_platform_admin ? component : <Denied />}
+    </ProtectedRoute>
+  )
+  const workspace = (component, roles) =>
+    account(
+      loading && !org ? (
+        <p className="page">Loading workspace…</p>
+      ) : !org ? (
+        <Navigate to="/organization" replace />
+      ) : roles && !roles.includes(org.role) ? (
+        <Denied />
+      ) : (
+        component
+      ),
+    )
   return (
     <MainLayout>
-      <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route path="/explore" element={<ExploreOrganizationsPage />} />
-        <Route
-          path="/explore/organizations/:slug"
-          element={<PublicOrganizationPage />}
-        />
-        <Route
-          path="/explore/documents/:documentId"
-          element={<PublicDocumentReaderPage />}
-        />
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route
-          path="/profile"
-          element={
-            <ProtectedRoute>
-              <ProfilePage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/requests"
-          element={
-            <ProtectedRoute>
-              <MyRequestsPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/requests/new"
-          element={
-            <ProtectedRoute>
-              <RequestOrganizationPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/requests/:requestId"
-          element={
-            <ProtectedRoute>
-              <RequestDetailPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/organization"
-          element={
-            <ProtectedRoute>
-              <OrganizationPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/organization/documents"
-          element={
-            <ProtectedRoute>
-              <OrganizationDocumentsPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/organization/members"
-          element={
-            <ProtectedRoute>
-              <OrganizationMembersPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/outsider"
-          element={
-            <ProtectedRoute>
-              <OutsiderPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/admin"
-          element={
-            <ProtectedRoute>
-              <AdminPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      <Suspense
+        fallback={
+          <p className="page" role="status">
+            Loading…
+          </p>
+        }
+      >
+        <Routes>
+          <Route path="/" element={<LandingPage />} />
+          <Route path="/explore" element={<ExploreOrganizationsPage />} />
+          <Route path="/assistant" element={<LibraryAssistant />} />
+          <Route
+            path="/explore/organizations/:slug"
+            element={<PublicOrganizationPage />}
+          />
+          <Route
+            path="/explore/documents/:documentId"
+            element={<PublicDocumentReaderPage />}
+          />
+          <Route path="/login" element={<Login />} />
+          <Route path="/register" element={<Register />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/super-admin/login" element={<Login admin />} />
+          <Route path="/super-admin/dashboard" element={admin(<AdminPage />)} />
+          <Route
+            path="/admin"
+            element={<Navigate to="/super-admin/dashboard" replace />}
+          />
+          <Route
+            path="/super-admin/organizations/new"
+            element={admin(<OrganizationCreatePage />)}
+          />
+          <Route path="/profile" element={account(<ProfilePage />)} />
+          <Route path="/requests" element={account(<MyRequestsPage />)} />
+          <Route
+            path="/requests/new"
+            element={account(<RequestOrganizationPage />)}
+          />
+          <Route
+            path="/requests/:requestId"
+            element={account(<RequestDetailPage />)}
+          />
+          <Route path="/organization" element={account(<OrganizationPage />)} />
+          <Route
+            path="/organization/documents"
+            element={workspace(<OrganizationDocumentsPage />)}
+          />
+          <Route
+            path="/organization/submissions"
+            element={workspace(<OrganizationDocumentsPage external />, [
+              'owner',
+              'admin',
+              'reviewer',
+            ])}
+          />
+          <Route
+            path="/organization/settings"
+            element={workspace(<PublicSettings />, ['owner', 'admin'])}
+          />
+          <Route
+            path="/organization/members"
+            element={workspace(<OrganizationMembersPage />)}
+          />
+          <Route
+            path="/invitations"
+            element={account(
+              <section className="page stack">
+                <h1>Invitations</h1>
+                <PendingInvitationsSection />
+              </section>,
+            )}
+          />
+          <Route path="/outsider" element={account(<OutsiderPage />)} />
+          <Route
+            path="*"
+            element={
+              <section className="page stack">
+                <h1>Page not found</h1>
+                <Link to="/" className="btn">
+                  Return home
+                </Link>
+              </section>
+            }
+          />
+        </Routes>
+      </Suspense>
     </MainLayout>
   )
 }
