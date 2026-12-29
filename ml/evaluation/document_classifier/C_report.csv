@@ -1,0 +1,12 @@
+,precision,recall,f1-score,support
+RESUME,1.0,1.0,1.0,150.0
+MARKSHEET,1.0,1.0,1.0,150.0
+CERTIFICATE,1.0,1.0,1.0,150.0
+OFFER_LETTER,1.0,1.0,1.0,150.0
+COVER_LETTER,1.0,1.0,1.0,150.0
+INVOICE,1.0,1.0,1.0,150.0
+POLICY,1.0,1.0,1.0,150.0
+OTHER,1.0,1.0,1.0,150.0
+accuracy,1.0,1.0,1.0,1.0
+macro avg,1.0,1.0,1.0,1200.0
+weighted avg,1.0,1.0,1.0,1200.0
