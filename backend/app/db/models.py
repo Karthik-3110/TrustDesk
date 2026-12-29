@@ -1197,3 +1197,128 @@ class Notification(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     message: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    link: Mapped[str | None] = mapped_column(Text)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ExchangeRecord:
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+
+
+class DocumentRequest(ExchangeRecord, Base):
+    __tablename__ = "document_requests"
+    __table_args__ = (
+        CheckConstraint("status in ('DRAFT','OPEN','PAUSED','CLOSED','ARCHIVED')"),
+        CheckConstraint("visibility in ('PUBLIC','PRIVATE')"),
+        CheckConstraint("capacity > 0"),
+    )
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), index=True)
+    creator: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    title: Mapped[str] = mapped_column(String(160))
+    visibility: Mapped[str] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(20), index=True, default="DRAFT")
+    start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deadline: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), index=True
+    )
+    capacity: Mapped[int | None]
+    # Ordered requirements and policies freeze on publication.
+    spec: Mapped[dict] = mapped_column(JSONB)
+    updated: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class RequestInvite(ExchangeRecord, Base):
+    __tablename__ = "request_invitations"
+    __table_args__ = (UniqueConstraint("request_id", "email"),)
+    request_id: Mapped[int] = mapped_column(ForeignKey("document_requests.id"))
+    email: Mapped[str] = mapped_column(String(320), index=True)
+    digest: Mapped[str] = mapped_column(String(64), unique=True)
+    expires: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked: Mapped[bool] = mapped_column(default=False)
+    delivery: Mapped[str] = mapped_column(String(16))
+
+
+class Submission(ExchangeRecord, Base):
+    __tablename__ = "submissions"
+    __table_args__ = (
+        UniqueConstraint("request_id", "applicant"),
+        CheckConstraint(
+            "status in ('DRAFT','SUBMITTED','UNDER_REVIEW','CORRECTION_REQUESTED','RESUBMITTED','APPROVED','REJECTED','WITHDRAWN')"
+        ),
+        CheckConstraint("revision >= 0"),
+    )
+    request_id: Mapped[int] = mapped_column(
+        ForeignKey("document_requests.id"), index=True
+    )
+    applicant: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    reviewer: Mapped[str | None] = mapped_column(ForeignKey("users.id"), index=True)
+    status: Mapped[str] = mapped_column(String(32), index=True, default="DRAFT")
+    revision: Mapped[int] = mapped_column(default=0)
+    version: Mapped[int] = mapped_column(default=1)
+    message: Mapped[str] = mapped_column(Text, default="")
+    phone: Mapped[str] = mapped_column(String(32), default="")
+    submitted: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), index=True
+    )
+    correction_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Attachment(ExchangeRecord, Base):
+    __tablename__ = "submission_documents"
+    __table_args__ = (
+        CheckConstraint("decision in ('PENDING','ACCEPTED','REPLACEMENT_REQUIRED')"),
+        CheckConstraint(
+            "security in ('SAFE','REVIEW','FAILED','SUSPICIOUS','CLEARED')"
+        ),
+        UniqueConstraint("submission_id", "slot", "version"),
+        Index(
+            "current_slot",
+            "submission_id",
+            "slot",
+            unique=True,
+            postgresql_where=text("current"),
+        ),
+    )
+    submission_id: Mapped[int] = mapped_column(ForeignKey("submissions.id"), index=True)
+    requirement: Mapped[int]
+    slot: Mapped[int]
+    version: Mapped[int]
+    current: Mapped[bool] = mapped_column(default=True)
+    locked: Mapped[bool] = mapped_column(default=False)
+    filename: Mapped[str] = mapped_column(String(240))
+    size: Mapped[int]
+    storage_key: Mapped[str] = mapped_column(String(500), unique=True)
+    scan: Mapped[dict] = mapped_column(JSONB)
+    security: Mapped[str] = mapped_column(String(16), index=True)
+    decision: Mapped[str] = mapped_column(String(24), default="PENDING")
+    feedback: Mapped[str] = mapped_column(Text, default="")
+
+
+class SubmissionEvent(ExchangeRecord, Base):
+    __tablename__ = "submission_history"
+    submission_id: Mapped[int] = mapped_column(ForeignKey("submissions.id"), index=True)
+    actor: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    action: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(32))
+    feedback: Mapped[str] = mapped_column(Text)
+    notes: Mapped[str] = mapped_column(Text)
+    attachment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("submission_documents.id")
+    )
+
+
+class ExchangeMail(ExchangeRecord, Base):
+    __tablename__ = "exchange_mail"
+    notification_id: Mapped[UUID] = mapped_column(
+        ForeignKey("notifications.id"), unique=True
+    )
+    attempts: Mapped[int] = mapped_column(default=0)
+    sent: Mapped[bool] = mapped_column(default=False)
