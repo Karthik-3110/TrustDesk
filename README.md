@@ -4,11 +4,23 @@ TrustDesk is a multi-tenant document workspace. Approved organizations manage me
 
 ## Phase 1 trust engine
 
-Each Firebase identity gets a personal dashboard at `/personal`. Use Applications to save a draft, verify the applicant mailbox, prove DNS control and submit for legal and authorization review. Organization permissions come from active memberships. The independent reviewer signs in at `/superadmin`. See the [Phase 1 implementation report](docs/PHASE1.md) for API changes, access rules, rollout checks and limitations.
+Each Firebase identity gets a personal dashboard at `/personal`. Use Applications to save a draft, verify the applicant mailbox by four-digit OTP and submit for manual Superadmin approval. Organization permissions come from active memberships. The independent reviewer signs in at `/superadmin`. See the [Phase 1 implementation report](docs/PHASE1.md) for API changes, access rules, rollout checks and limitations.
 
 Before serving traffic, back up PostgreSQL and storage, install the updated requirements and run Alembic as shown below. Revision `f120260001ab` is forward-only. Existing workspaces keep their members and documents but start as legacy. Public discovery and public file access resume only after an owner selects verification on the workspace dashboard and completes review. Legacy pending applicants must complete the new form. Direct platform provisioning also creates a private workspace.
 
-Set `TRUST_SMTP_HOST`, `TRUST_SMTP_PORT` (default 587), `TRUST_SMTP_USER`, `TRUST_SMTP_PASSWORD` and `TRUST_SMTP_FROM` in the backend environment. Use authenticated STARTTLS and allow outbound TXT resolution through a trusted recursive resolver. Missing email credentials block delivery with HTTP 503. Keep verification files in persistent private storage. Never serve the storage directory as static files.
+Set `TRUST_SMTP_HOST`, `TRUST_SMTP_PORT` (default 587), `TRUST_SMTP_USER`, `TRUST_SMTP_PASSWORD` and `TRUST_SMTP_FROM` in the backend environment. Use authenticated STARTTLS. Missing email credentials block delivery with HTTP 503. Keep verification files in persistent private storage. Never serve the storage directory as static files.
+
+## Phase 2 document exchange
+
+Apply Alembic revision `70b39fc41eef` before starting the updated API. It adds six tables and two nullable notification columns. Request and submission codes use PostgreSQL sequences. Each submission inherits its tenant through its request. Published requirements and policies are immutable. Duplicate a request to change them. The original direct upload and inbox remain available.
+
+- Owners, admins and document managers build requests at `/organization/requests`. Publication requires a future deadline and a named mandatory document. Only verified, active, publicly discoverable portals can offer public requests. Start and expiry are computed on access. Times are stored in UTC and displayed locally.
+- Share `/apply/{id}` for public requests. Private invitations use an expiring grant for one verified email. Email links carry a random token in the URL fragment. Resending rotates its digest. Matching signed-in recipients can also open the grant through `/invited`. Revocation or expiry blocks access, including corrections. Renew access when extending a correction deadline.
+- Applicants discover requests at `/available` or on public profiles. Each account has one application per request at `/my-submissions`. Capacity counts initial submissions, including subsequent withdrawals. Corrections consume no extra slot. Save contact details before leaving. Uploads persist independently.
+- Owners and admins inspect flagged text at `/organization/incoming/security`. Suspicious or unreadable files require replacement. Sentinel and extraction settings are shared with Phase 1. External files have private storage keys and never create library documents or search chunks. Preserve storage alongside the database, including prior versions.
+- Owners, admins and reviewers use `/organization/incoming`. Owners and admins assign reviewers. Start review, accept files or mark individual replacements with feedback, then decide. An explicit correction deadline may extend beyond expiry. Closing, pausing or archiving blocks further uploads. Stale decisions require refreshing the page.
+- API routes under `/api/exchange` cover `available`, `invited`, `apply`, `mine`, `stats`, `notifications` and organization-scoped `requests`, `invitations`, `incoming`, `security` and `stats`. See the Document exchange group at `/docs` for payloads.
+- Set the first `ALLOWED_ORIGINS` entry to the frontend URL used in email links. Configure the existing SMTP credentials. In-app notices commit with the action. From `backend`, run `.venv/Scripts/python -m scripts.retry_exchange` periodically to retry up to 100 pending notices per run, with five attempts per notice. Use Resend on the request for failed invitations. SMTP delivery is separate from the database transaction.
 
 ## Architecture
 
@@ -108,6 +120,7 @@ In the disposable terminal at repository root, start a fresh PostgreSQL instance
 
 ```powershell
 $env:APP_ENV='test'
+$env:TRUST_SMTP_HOST=' ' # disable live delivery in browser tests
 $env:SENTINEL_ACTIVE_VERSION='v2'
 $env:TD_TEST_ADMIN_PASSWORD=[guid]::NewGuid().ToString('N')
 $env:POSTGRES_USER='postgres'
@@ -132,7 +145,7 @@ $env:TD_START_TEST_API='1'
 $env:PATH="$PWD\.venv\Scripts;$env:PATH"
 Set-Location ../frontend
 npx.cmd playwright install chromium
-npx.cmd playwright test tests/trust.spec.js
+npx.cmd playwright test tests/trust.spec.js tests/exchange.spec.js
 ```
 
 The focused browser test uses the independent test administrator and approved applications from pytest. The older `workflows.spec.js` expects Firebase administrator login and needs updating. Stop the emulator after tests and stop the disposable database with `docker stop trustdesk-qa-25439`. Close the disposable terminal to clear environment settings.
