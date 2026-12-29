@@ -14,6 +14,83 @@ import {
   Loading,
   useTask,
 } from './Shared'
+const categoriesByType = {
+  RESUME: 'Resume',
+  MARKSHEET: 'Marksheet / Academic transcript',
+  CERTIFICATE: 'Certificate',
+  OFFER_LETTER: 'Offer letter',
+  COVER_LETTER: 'Cover letter',
+  INVOICE: 'Invoice',
+  POLICY: 'Policy',
+  OTHER: 'Other',
+  ANY_TYPE: 'Any type (no restriction)',
+}
+function suggest(name, aliases) {
+  const normalized =
+    ' ' +
+    name
+      .toLowerCase()
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim() +
+    ' '
+  return Object.keys(aliases).filter((type) =>
+    aliases[type].some((term) => normalized.includes(' ' + term + ' ')),
+  )
+}
+function TypePicker({ value, onChange, name }) {
+  return (
+    <label className="field">
+      Expected document type
+      <select
+        name={name}
+        value={value || ''}
+        onChange={(e) => onChange(e.target.value || null)}
+      >
+        <option value="">Suggest from name</option>
+        {Object.entries(categoriesByType).map(([key, text]) => (
+          <option key={key} value={key}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+function Correction({ requirement, index, url, task, aliases }) {
+  const options = suggest(requirement.name, aliases)
+  const [value, set] = useState(
+    requirement.expected_type || (options.length === 1 ? options[0] : null),
+  )
+  return (
+    <div className="stack">
+      <strong>{requirement.name}</strong>
+      <TypePicker value={value} onChange={set} />
+      <button
+        className="btn"
+        disabled={!value || value === requirement.expected_type || task.busy}
+        onClick={() => {
+          if (
+            confirm(
+              'Change advisory matching for current and future files? Finalized applications retain their original requirements.',
+            )
+          )
+            task.run(
+              () =>
+                api.put(url + '/requirements/' + index + '/type', {
+                  expected_type: value,
+                  previous: requirement.expected_type ?? null,
+                }),
+              'Matching updated. Older files may need a document type refresh.',
+            )
+        }}
+      >
+        Update matching
+      </button>
+    </div>
+  )
+}
 const presets = [
   'Resume',
   'Academic marksheet',
@@ -129,6 +206,22 @@ export function Requests() {
       </Link>
       <h1>Request preview</h1>
       <Preview r={r} />
+      {org.role === 'owner' &&
+        ['OPEN', 'PAUSED', 'SCHEDULED'].includes(r.status) && (
+          <details className="panel">
+            <summary>Adjust document matching</summary>
+            {r.requirements.map((d, i) => (
+              <Correction
+                key={i + ':' + d.expected_type}
+                requirement={d}
+                index={i}
+                url={url}
+                task={t}
+                aliases={limits.data.type_aliases}
+              />
+            ))}
+          </details>
+        )}
       {t.notice}
       <fieldset disabled={t.busy} className="actions">
         {r.status === 'DRAFT' && (
@@ -244,7 +337,16 @@ export function Requests() {
 function Builder({ org, path, r, limits, close }) {
   const [p, set] = useState(() =>
       Object.fromEntries(
-        Object.keys(blank).map((k) => [k, r?.[k] ?? blank[k]]),
+        Object.keys(blank).map((k) => [
+          k,
+          k === 'requirements'
+            ? (r?.requirements || []).map((d) =>
+                d.suggested_type && d.expected_type !== 'ANY_TYPE'
+                  ? { ...d, expected_type: null }
+                  : d,
+              )
+            : (r?.[k] ?? blank[k]),
+        ]),
       ),
     ),
     [step, go] = useState(0),
@@ -253,6 +355,18 @@ function Builder({ org, path, r, limits, close }) {
   const nav = useNavigate(),
     t = useTask(),
     docs = p.requirements
+  function resolved(d) {
+    const options = suggest(d.name, limits.type_aliases)
+    return d.expected_type || (options.length === 1 ? options[0] : null)
+  }
+  const payload = {
+    ...p,
+    requirements: docs.map((d) => ({
+      ...d,
+      expected_type: resolved(d),
+      suggested_type: !d.expected_type && !!resolved(d),
+    })),
+  }
   function update(k, v, i) {
     set(
       i == null
@@ -349,6 +463,12 @@ function Builder({ org, path, r, limits, close }) {
     if (p.attempts != null) number('attempts', p.attempts, 100)
     docs.forEach((d, i) => {
       if (release && !d.name.trim()) e[i + 'name'] = 'Enter a document name.'
+      if (
+        release &&
+        !d.expected_type &&
+        suggest(d.name, limits.type_aliases).length > 1
+      )
+        e[i + 'expected_type'] = 'Select the intended type before publishing.'
       number(i + 'mb', d.mb, limits.mb)
       number(i + 'files', d.files, limits.files)
       if (!d.formats.length) e[i + 'formats'] = 'Choose an accepted format.'
@@ -360,7 +480,7 @@ function Builder({ org, path, r, limits, close }) {
           const { data } = await api({
             url: path + (r ? '/' + r.id : '') + '?release=' + release,
             method: r ? 'put' : 'post',
-            data: p,
+            data: payload,
           })
           if (r) close(release)
           else nav('/organization/requests/' + data.id, { replace: true })
@@ -378,6 +498,7 @@ function Builder({ org, path, r, limits, close }) {
     update('requirements', [
       ...docs,
       {
+        expected_type: null,
         name: preset === 'Custom document' ? '' : preset,
         required: true,
         formats: preset === 'Photograph' ? ['jpg', 'png'] : ['pdf'],
@@ -500,6 +621,36 @@ function Builder({ org, path, r, limits, close }) {
                   </div>
                 </div>
                 {field('name', 'Document name', 'text', i, 120)}
+                <TypePicker
+                  name={i + 'expected_type'}
+                  value={resolved(d)}
+                  onChange={(v) => update('expected_type', v, i)}
+                />
+                {!d.expected_type &&
+                  (resolved(d) ? (
+                    <small>
+                      Suggested from the name.{' '}
+                      <button
+                        type="button"
+                        className="link"
+                        onClick={() => update('expected_type', resolved(d), i)}
+                      >
+                        Keep this type when renaming
+                      </button>
+                    </small>
+                  ) : suggest(d.name, limits.type_aliases).length > 1 ? (
+                    <small role="alert">
+                      Multiple document types found. Select the intended type.
+                    </small>
+                  ) : (
+                    <small>
+                      No suggestion. Choose a type or select Any type for
+                      unrestricted uploads.
+                    </small>
+                  ))}
+                {errors[i + 'expected_type'] && (
+                  <small role="alert">{errors[i + 'expected_type']}</small>
+                )}
                 {field('description', 'Document description', 'area', i)}
                 {field('required', 'Required', 'checkbox', i)}
                 <div className="actions">
@@ -550,7 +701,7 @@ function Builder({ org, path, r, limits, close }) {
           <>
             <Preview
               r={{
-                ...p,
+                ...payload,
                 organization: org.name,
                 org: org.organization_id,
                 verification: org.verification,
@@ -558,8 +709,8 @@ function Builder({ org, path, r, limits, close }) {
               }}
             />
             <p>
-              Publishing locks requirements. Duplicate a published request to
-              make changes.
+              Publishing locks the requested files and formats. Owners can still
+              adjust advisory type matching.
             </p>
           </>
         )}
