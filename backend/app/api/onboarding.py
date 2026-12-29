@@ -129,7 +129,7 @@ def serialize_org_request(
         if admin
         else [{k: v for k, v in h.items() if k != "note"} for h in req.history],
         evidence=[
-            dict(id=str(e.id), name=e.name, scan=e.scan)
+            dict(id=str(e.id), name=e.name, scan=e.scan, retryable=e.processing_status in ("FAILED", "PENDING"), action=(e.security_report or {}).get("action"))
             for e in db.query(Evidence).filter_by(request_id=req.id)
         ],
         warnings=trust.flags(db, req)
