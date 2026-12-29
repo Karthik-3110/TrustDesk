@@ -9,7 +9,6 @@ from app.db.database import get_db
 from app.db.models import Membership, Tenant, User
 
 
-
 @dataclass(frozen=True)
 class OrganizationAccess:
     tenant: Tenant
@@ -95,32 +94,51 @@ def require_organization_owner(
 
 
 BASE = {"organization.read", "members.read", "documents.read"}
-MANAGE = BASE | {
-    "organization.update",
-    "members.invite",
-    "members.remove",
-    "roles.assign",
-    "documents.upload",
-    "documents.update",
-    "documents.delete",
-    "documents.review",
-    "documents.publish",
-    "sentinel.read",
-    "audit.read",
+REQUESTS = {
+    "requests." + action
+    for action in ("read", "create", "update", "publish", "close", "archive", "invite")
 }
+REVIEWS = {
+    "submissions." + action
+    for action in ("read", "review", "approve", "reject", "request_corrections")
+} | {"submission_documents.preview", "submission_documents.download"}
+MANAGE = (
+    BASE
+    | REQUESTS
+    | REVIEWS
+    | {
+        "submissions.assign",
+        "submissions.security",
+        "organization.update",
+        "members.invite",
+        "members.remove",
+        "roles.assign",
+        "documents.upload",
+        "documents.update",
+        "documents.delete",
+        "documents.review",
+        "documents.publish",
+        "sentinel.read",
+        "audit.read",
+    }
+)
 PERMISSIONS = {
     "owner": MANAGE | {"ownership.transfer", "admins.manage"},
     "admin": MANAGE,
     "publisher": BASE | {"documents.publish", "sentinel.read"},
-    "document_manager": BASE | {"documents.upload", "documents.update", "sentinel.read"},
-    "reviewer": BASE | {"documents.review", "sentinel.read"},
+    "document_manager": REQUESTS
+    | BASE
+    | {"documents.upload", "documents.update", "sentinel.read"},
+    "reviewer": REVIEWS | BASE | {"documents.review", "sentinel.read"},
     "member": BASE | {"documents.upload"},
 }
 ASSIGNABLE = set(PERMISSIONS) - {"owner"}
 
 
 def permitted(permission):
-    def authorize(access: OrganizationAccess = Depends(require_organization_membership)):
+    def authorize(
+        access: OrganizationAccess = Depends(require_organization_membership),
+    ):
         if permission not in PERMISSIONS.get(access.membership.role, set()):
             raise HTTPException(403, "Missing permission: " + permission)
         return access
