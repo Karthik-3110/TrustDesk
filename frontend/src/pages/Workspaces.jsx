@@ -1,4 +1,5 @@
-import {Stats} from '../features/exchange/Shared'
+import { SecurityOverview } from '../features/documents/SecurityReport'
+import { Stats } from '../features/exchange/Shared'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useResource } from '../hooks/useResource'
@@ -31,7 +32,7 @@ export function Personal() {
         </Link>
       </div>
       {error && <p role="alert">{error}</p>}
-      <Stats/>
+      <Stats />
       <div className="grid sm:grid-cols-2 gap-4">
         <div className="panel stack">
           <h2>My organizations</h2>
@@ -125,7 +126,8 @@ export function Overview({ org }) {
           {(data?.verification || org.verification).replaceAll('_', ' ')}
         </strong>
       </div>
-      {(org.permissions.includes('requests.read') || org.permissions.includes('submissions.read')) && <Stats org={org}/>}
+      {(org.permissions.includes('requests.read') ||
+        org.permissions.includes('submissions.read')) && <Stats org={org} />}
       {org.role === 'owner' ? (
         <Link
           className="link"
@@ -167,6 +169,9 @@ export function Overview({ org }) {
             ))}
           </div>
           <h2>Sentinel security</h2>
+          {org.permissions.includes('sentinel.read') && (
+            <SecurityOverview key={org.organization_id} org={org} />
+          )}
           <p>
             {Object.entries(data.screening)
               .map(([k, v]) => k.replaceAll('_', ' ') + ' ' + v)
