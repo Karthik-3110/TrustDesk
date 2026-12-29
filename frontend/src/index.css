@@ -710,3 +710,12 @@ progress {
     min-height: 40px;
   }
 }
+
+.field [aria-invalid='true'] {
+  border-color: var(--color-danger);
+  outline-color: var(--color-danger);
+}
+.page fieldset, .page .field, .page .field > :is(input,textarea,select) {
+  min-width: 0;
+  max-width: 100%;
+}
