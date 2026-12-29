@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+import threading
+from datetime import UTC, datetime
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_, text
@@ -12,12 +13,19 @@ from app.services.publishing_service import (
     activate_version,
     portal_open,
 )
+from app.services.risk_engine import persist
 from app.services.screening_service import MIME, screen, validate_upload
-from app.services.storage_service import compute_sha256, delete_storage_file, save_document_bytes
+from app.services.storage_service import (
+    compute_sha256,
+    delete_storage_file,
+    save_document_bytes,
+)
 
 
 def can_publish(access):
-    return access.membership is not None and "documents.publish" in PERMISSIONS[access.membership.role]
+    return (
+        access.membership is not None and "documents.publish" in PERMISSIONS[access.membership.role]
+    )
 
 
 def visible_documents(db, access):
@@ -80,7 +88,25 @@ def list_tenant_documents(db, access, section, q, order, page, size):
     )
 
 
-def process_document_upload(
+# Prevent duplicate local inference for the same idempotency key. PostgreSQL
+# also serializes the commit across workers. Never wait while holding a DB lock.
+_upload_locks = [threading.Lock() for _ in range(128)]
+
+
+def process_document_upload(db, *, access, upload, request_id=None, **options):
+    if request_id is None:
+        return _process(db, access=access, upload=upload, **options)
+    lock = _upload_locks[request_id.int % len(_upload_locks)]
+    if not lock.acquire(blocking=False):
+        db.rollback()
+        lock.acquire()
+    try:
+        return _process(db, access=access, upload=upload, request_id=request_id, **options)
+    finally:
+        lock.release()
+
+
+def _process(
     db,
     *,
     access,
@@ -104,7 +130,9 @@ def process_document_upload(
         raise HTTPException(403, "Only owners and admins can publish documents.")
     title, description = (public_title or "").strip(), (public_description or "").strip()
     if public and (not 2 <= len(title) <= 255 or not 5 <= len(description) <= 4000):
-        raise HTTPException(400, "Enter a public title and a description of at least five characters.")
+        raise HTTPException(
+            400, "Enter a public title and a description of at least five characters."
+        )
     tenant_id, user_id = access.tenant.id, access.user.id
     if (
         external
@@ -113,19 +141,57 @@ def process_document_upload(
         .first()
     ):
         raise HTTPException(403, "Use your workspace to upload files.")
+    original = None
     if document_id:
         target = get_tenant_document(db, access=access, document_id=document_id)
         if target.archived or target.origin != "member":
             raise HTTPException(404, "Document not found.")
         if target.publication_status == "published" and not can_publish(access):
             raise HTTPException(403, "Only publishers can replace a published document.")
+        original = target.updated_at
+        public = target.intended_visibility == "public"
+        if public:
+            require_visitor_login = target.visibility == "public_authenticated"
+            allow_public_download = target.allow_public_download
     name, ext, data = validate_upload(upload)
     checksum = compute_sha256(data)
+    if request_id:
+        prior = (
+            db.query(DocumentVersion)
+            .filter_by(tenant_id=tenant_id, uploaded_by_user_id=user_id, request_id=request_id)
+            .first()
+        )
+        if prior and prior.processing_status in ("COMPLETE", "QUARANTINED", "REJECTED"):
+            saved = db.get(Document, prior.document_id)
+            if (
+                not saved
+                or saved.tenant_id != tenant_id
+                or (saved.origin == "external") != external
+                or prior.checksum_sha256 != checksum
+                or (document_id and saved.id != document_id)
+            ):
+                raise HTTPException(409, "This upload identifier has already been used.")
+            if (external and not portal_open(access.tenant)) or (
+                not external
+                and (
+                    access.membership.status != "active"
+                    or "documents.upload" not in PERMISSIONS[access.membership.role]
+                )
+            ):
+                raise HTTPException(403, "Workspace access has changed.")
+            return prior if document_id else saved
     # Release the database connection during CPU work. Revalidate access under
     # row locks afterwards, including suspension or role changes during OCR.
     db.rollback()
-    result, chunks = screen(data, ext, (user_id, request_id))
-    tenant = db.query(Tenant).filter_by(id=tenant_id, status="active").with_for_update(read=True).first()
+    report = {
+        "purpose": "external" if external else ("public" if public else "internal"),
+        "requested_download": allow_public_download,
+        "requested_login": require_visitor_login,
+    }
+    result, chunks = screen(data, ext, (user_id, request_id), report, (tenant_id, user_id))
+    tenant = (
+        db.query(Tenant).filter_by(id=tenant_id, status="active").with_for_update(read=True).first()
+    )
     if not tenant or not access.user.is_active:
         raise HTTPException(403, "Workspace access has changed.")
     member = (
@@ -153,7 +219,8 @@ def process_document_upload(
     if request_id:
         # Serialize even concurrent retries across application workers.
         db.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": str(request_id)}
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": str(request_id)},
         )
         prior = (
             db.query(DocumentVersion)
@@ -177,7 +244,7 @@ def process_document_upload(
             db.flush()
             document_id, retry_original = saved.id, not document_id
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     doc = None
     number = 1
     if document_id:
@@ -194,10 +261,16 @@ def process_document_upload(
         )
         if not doc or (external and doc.uploaded_by_user_id != user_id):
             raise HTTPException(404, "Document not found.")
+        if original and original != doc.updated_at:
+            raise HTTPException(
+                409, "This document changed during screening. Refresh before continuing."
+            )
         if doc.publication_status == "published" and (not can_publish(access) or retry_original):
             raise HTTPException(403, "Only publishers can replace a published document.")
         number = (
-            db.query(func.max(DocumentVersion.version_number)).filter_by(document_id=doc.id).scalar()
+            db.query(func.max(DocumentVersion.version_number))
+            .filter_by(document_id=doc.id)
+            .scalar()
             or 0
         )
         number += 1
@@ -240,6 +313,14 @@ def process_document_upload(
             checksum_sha256=checksum,
             change_notes=change_notes or ("Initial upload" if number == 1 else None),
         )
+        prior_match = db.query(DocumentVersion).filter_by(
+            tenant_id=tenant_id, checksum_sha256=checksum
+        )
+        if prior_match.filter_by(document_id=doc.id).first():
+            report["duplicate"] = "UNCHANGED"
+        elif prior_match.first():
+            report["duplicate"] = "ORGANIZATION"
+        persist(version, report)
         db.add(version)
         db.flush()
         db.refresh(version)
@@ -282,8 +363,10 @@ def process_document_upload(
                     doc.publication_status = "internal"
         elif not document_id or retry_original:
             activate_version(db, doc, version, user_id, False)
-        for action in ["version_uploaded" if document_id else "uploaded", "scanned"] + (
-            ["auto_published"] if version.is_current_published else []
+        for action in (
+            (["malware_incident"] if version.security_decision == "QUARANTINE" else [])
+            + ["version_uploaded" if document_id else "uploaded", "scanned"]
+            + (["auto_published"] if version.is_current_published else [])
         ):
             record_audit_event(
                 db,
@@ -293,6 +376,7 @@ def process_document_upload(
                 entity_type="document",
                 entity_id=doc.id,
                 details={
+                    "decision": version.security_decision,
                     "version_number": number,
                     "scan_status": version.scan_status,
                     "model_version": version.model_version,
