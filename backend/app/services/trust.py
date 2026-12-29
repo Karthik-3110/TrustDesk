@@ -314,12 +314,29 @@ def _mask_email(address: str) -> str:
 
 
 def send_code(address, code):
+    plain_body = (
+        "Your TrustDesk verification code is\n\n"
+        f"{code}\n\n"
+        "This code expires in 10 minutes.\n"
+        "Never share this code with anyone.\n\n"
+        "TrustDesk Team"
+    )
+    html_body = (
+        "<p>Your TrustDesk verification code is</p>"
+        f'<p style="font-size:24px;font-weight:700;letter-spacing:0.25em;">{code}</p>'
+        "<p>This code expires in 10 minutes.<br>Never share this code with anyone.</p>"
+        "<p>TrustDesk Team</p>"
+    )
+    send_mail(address, "TrustDesk - Email Verification", plain_body, html_body)
+
+
+def send_mail(address, subject, body, html=None):
     host, user, password, sender = [
         (os.getenv("TRUST_SMTP_" + key) or "").strip()
         for key in ("HOST", "USER", "PASSWORD", "FROM")
     ]
     if not all((host, user, password, sender)):
-        logger.error("Application verification SMTP is missing required configuration.")
+        logger.error("SMTP is missing required configuration.")
         raise HTTPException(
             503,
             "Email verification is temporarily unavailable. Please try again later or contact support.",
@@ -335,24 +352,12 @@ def send_code(address, code):
         )
 
     msg = EmailMessage()
-    msg["Subject"] = "TrustDesk - Email Verification"
+    msg["Subject"] = subject
     msg["From"] = sender
     msg["To"] = address
-    plain_body = (
-        "Your TrustDesk verification code is\n\n"
-        f"{code}\n\n"
-        "This code expires in 10 minutes.\n"
-        "Never share this code with anyone.\n\n"
-        "TrustDesk Team"
-    )
-    html_body = (
-        "<p>Your TrustDesk verification code is</p>"
-        f'<p style="font-size:24px;font-weight:700;letter-spacing:0.25em;">{code}</p>'
-        "<p>This code expires in 10 minutes.<br>Never share this code with anyone.</p>"
-        "<p>TrustDesk Team</p>"
-    )
-    msg.set_content(plain_body)
-    msg.add_alternative(html_body, subtype="html")
+    msg.set_content(body)
+    if html:
+        msg.add_alternative(html, subtype="html")
 
     try:
         port = int(os.getenv("TRUST_SMTP_PORT", "465" if use_ssl else "587"))
