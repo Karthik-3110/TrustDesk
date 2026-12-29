@@ -1,3 +1,5 @@
+import {Directory} from '../../features/exchange/Lists'
+import {useResource} from '../../hooks/useResource'
 import { Report } from '../Workspaces'
 import { DocumentUploadQueue } from '../../features/documents/DocumentUploadQueue'
 import { useAuth } from '../../hooks/useAuth'
@@ -24,6 +26,8 @@ import { Button } from '../../components/ui/Button'
 
 export function PublicOrganizationPage() {
   const { slug } = useParams()
+  const [tab,choose]=useState('Overview')
+  const requests=useResource('/api/exchange/available?org='+encodeURIComponent(slug))
   const { isAuthenticated } = useAuth()
   const { organizations } = useOrganization()
   const [submitting, setSubmitting] = useState(false)
@@ -199,6 +203,9 @@ export function PublicOrganizationPage() {
       <p className="text-brand">
         Verified organization / {org.organization_type}
       </p>
+      <div className="actions">{['Overview','Public Documents','Open Requests'].map(x=><button key={x} className={'btn '+(x===tab?'primary':'')} onClick={()=>choose(x)}>{x}{x==='Open Requests'&&requests.data?' ('+requests.data.total+')':''}</button>)}</div>
+      {tab==='Open Requests'&&<Directory slug={slug}/>}
+      <div className="space-y-4" hidden={tab!=='Overview'}>
       {isAuthenticated && <Report slug={slug} />}
       {!organizations.some((o) => o.organization_id === org.organization_id) &&
         (isAuthenticated ? (
@@ -269,6 +276,8 @@ export function PublicOrganizationPage() {
         )}
       </div>
 
+      </div>
+      {tab==='Public Documents'&&<>
       {/* Filters */}
       <form
         onSubmit={(e) => {
@@ -400,6 +409,7 @@ export function PublicOrganizationPage() {
           </Button>
         </div>
       )}
+      </>}
     </section>
   )
 }
