@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.api import trust, workspace, exchange
+from app.api import trust, workspace, exchange, security_reports
 from app.api.submissions import router as submissions_router
 from app.api.superadmin import router as superadmin_router
 from app.api.admin import router as admin_router
@@ -58,6 +58,11 @@ async def lifespan(_: FastAPI):
         sentinel_service.load_model()
     else:
         sentinel_v2_service.load_model()
+    from app.services import malware,privacy
+    from app.services.document_classifier import classifier
+    classifier.load()
+    privacy.load()
+    malware.health()
     try:
         yield
     finally:
@@ -84,6 +89,7 @@ app.add_middleware(
 )
 
 app.include_router(exchange.router)
+app.include_router(security_reports.router)
 app.include_router(workspace.router)
 app.include_router(trust.router)
 app.include_router(trust.admin)
