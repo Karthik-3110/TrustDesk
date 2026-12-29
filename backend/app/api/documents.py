@@ -1,15 +1,26 @@
-from app.core.tenant import permitted
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, File, Form, HTTPException, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.core.tenant import (
     OrganizationAccess,
+    permitted,
     require_organization_membership,
     require_organization_publisher,
 )
@@ -72,6 +83,7 @@ class DocumentScanResponse(BaseModel):
     current_version_id: str | None = None
     updated_at: datetime | None = None
     publication_block_reason: str | None = None
+    validation: dict | None = None
 
 
 class CategoryResponse(BaseModel):
@@ -314,13 +326,31 @@ def upload_and_scan_document(
         allow_public_download=allow_public_download,
         require_visitor_login=require_visitor_login,
     )
-    return _to_document_response(doc, report=access.membership.role != "member", tenant=access.tenant)
+    return upload_response(db, doc, access)
+
+
+def upload_response(db, doc, access):
+    from app.services.risk_engine import applicant_view
+
+    response = _to_document_response(
+        doc,
+        report=bool(access.membership and access.membership.role != "member"),
+        tenant=access.tenant,
+    )
+    current = db.get(DocumentVersion, doc.current_version_id) if doc.current_version_id else None
+    if current and current.security_report:
+        response.validation = applicant_view(current.security_report)
+        if current.security_report["blocking_reasons"] and doc.intended_visibility == "public":
+            response.publication_block_reason = response.validation["action"]
+    return response
 
 
 @router.get("", response_model=list[DocumentScanResponse])
 def list_organization_documents(
     response: Response,
-    section: str = Query("all", pattern="^(all|published|internal|drafts|external|review|archived)$"),
+    section: str = Query(
+        "all", pattern="^(all|published|internal|drafts|external|review|archived)$"
+    ),
     q: str = Query("", max_length=150),
     order: str = "newest",
     page: int = Query(1, ge=1),
@@ -328,7 +358,9 @@ def list_organization_documents(
     access: OrganizationAccess = Depends(require_organization_membership),
     db: Session = Depends(get_db),
 ) -> list[DocumentScanResponse]:
-    docs = document_service.list_tenant_documents(db, access, section, q.strip(), order, page, page_size)
+    docs = document_service.list_tenant_documents(
+        db, access, section, q.strip(), order, page, page_size
+    )
     response.headers["X-Has-More"] = str(len(docs) > page_size).lower()
     return [
         _to_document_response(d, v, access.membership.role != "member", tenant=access.tenant)
@@ -343,7 +375,9 @@ def get_organization_document(
     db: Session = Depends(get_db),
 ) -> DocumentScanResponse:
     doc = document_service.get_tenant_document(db, access=access, document_id=document_id)
-    return _to_document_response(doc, report=access.membership.role != "member", tenant=access.tenant)
+    return _to_document_response(
+        doc, report=access.membership.role != "member", tenant=access.tenant
+    )
 
 
 @router.get("/{document_id}/preview")
@@ -568,14 +602,16 @@ def archive(
     if not doc:
         raise HTTPException(404, "Document not found.")
     doc.archived = archived
-    doc.updated_at = datetime.now(timezone.utc)
+    doc.updated_at = datetime.now(UTC)
     if archived:
         if doc.publication_status == "published":
             doc.publication_status = "unpublished"
             doc.unpublished_at = doc.updated_at
         doc.intended_visibility = doc.visibility = "internal"
         doc.allow_public_download = False
-        db.query(DocumentVersion).filter_by(document_id=doc.id).update({"is_current_published": False})
+        db.query(DocumentVersion).filter_by(document_id=doc.id).update(
+            {"is_current_published": False}
+        )
     record_audit_event(
         db,
         tenant_id=doc.tenant_id,
@@ -586,3 +622,162 @@ def archive(
     )
     db.commit()
     return _to_document_response(doc)
+
+
+@router.get("/{document_id}/security-report")
+def security_report(
+    document_id: str,
+    version: UUID | None = None,
+    access: OrganizationAccess = Depends(permitted("sentinel.read")),
+    db: Session = Depends(get_db),
+):
+    doc = document_service.get_tenant_document(db, access=access, document_id=document_id)
+    v = (
+        db.query(DocumentVersion)
+        .filter_by(
+            id=version or doc.current_version_id, document_id=doc.id, tenant_id=doc.tenant_id
+        )
+        .first()
+    )
+    if not v:
+        raise HTTPException(404, "Version unavailable.")
+    return {
+        "report": v.security_report,
+        "version_id": v.id,
+        "filename": v.filename,
+        "version": v.version_number,
+        "id": v.document_id,
+        "created": v.uploaded_at,
+        "size": v.file_size_bytes,
+        "scanned": v.screened_at,
+        "type": v.content_type,
+    }
+
+
+@router.post("/{document_id}/rescan")
+def rescan(
+    document_id: str,
+    request: Request,
+    version: UUID | None = None,
+    confirm_privacy: bool = False,
+    access: OrganizationAccess = Depends(permitted("documents.update")),
+    db: Session = Depends(get_db),
+):
+    from app.db.models import DocumentChunk
+    from app.services.risk_engine import persist
+    from app.services.screening_service import rescreen
+
+    doc = document_service.get_tenant_document(db, access=access, document_id=document_id)
+    tid, uid, current = doc.tenant_id, access.user.id, doc.current_version_id
+    v = (
+        db.query(DocumentVersion)
+        .filter_by(id=version or current, tenant_id=tid, document_id=doc.id)
+        .first()
+    )
+    if not v or doc.archived or doc.origin != "member" and not document_service.can_publish(access):
+        raise HTTPException(409, "Version unavailable.")
+    old = v.security_report or {}
+    if confirm_privacy and (
+        not version
+        or not document_service.can_publish(access)
+        or old.get("privacy", {}).get("status") != "REVIEW"
+    ):
+        raise HTTPException(403, "Privacy confirmation unavailable.")
+    stamp, vid, updated = v.screened_at, v.id, doc.updated_at
+    report = {
+        "purpose": "external" if doc.origin == "external" else doc.intended_visibility,
+        "requested_login": old.get("requested_login", doc.visibility == "public_authenticated"),
+        "requested_download": old.get("requested_download", doc.allow_public_download),
+    }
+    if doc.publication_status == "published":
+        report.update(
+            requested_login=doc.visibility == "public_authenticated",
+            requested_download=doc.allow_public_download,
+        )
+    org = access.tenant.organization_id
+    result, chunks = rescreen(db, v, (tid, uid), report, uid)
+    access = permitted("documents.update")(
+        require_organization_membership(org, request, access.user, db)
+    )
+    doc = db.query(Document).filter_by(id=document_id, tenant_id=tid).with_for_update().first()
+    v = db.query(DocumentVersion).filter_by(id=vid, tenant_id=tid).with_for_update().first()
+    if (
+        not access.user.is_active
+        or not v
+        or not doc
+        or v.screened_at != stamp
+        or doc.updated_at != updated
+        or doc.current_version_id != current
+    ):
+        raise HTTPException(409, "Document changed. Refresh first.")
+    if (
+        confirm_privacy or doc.publication_status == "published" or doc.origin == "external"
+    ) and not document_service.can_publish(access):
+        raise HTTPException(403, "Publisher access required.")
+    report["duplicate"] = old.get("duplicate", "NONE")
+    if (
+        confirm_privacy
+        and report["privacy"] == old["privacy"]
+        and report["final_decision"] in ("PRIVACY_REVIEW", "ELIGIBLE", "DUPLICATE_WARNING")
+    ):
+        report["privacy_confirmed"] = True
+        result.update(scan_status="safe", screening_summary=report["sentinel"]["screening_summary"])
+    persist(v, report)
+    for field, value in result.items():
+        setattr(v, field, value)
+    if (
+        v.scan_status == "safe"
+        and doc.origin == "member"
+        and not db.query(DocumentChunk).filter_by(version_id=vid).first()
+    ):
+        db.add_all(
+            DocumentChunk(
+                document_id=doc.id,
+                version_id=vid,
+                tenant_id=tid,
+                chunk_index=c["chunk_index"],
+                page_number=c.get("page"),
+                content=c["text"],
+            )
+            for c in chunks
+        )
+    if vid == current:
+        publish = bool(
+            report["publication_eligible"]
+            and document_service.can_publish(access)
+            and doc.publication_status in ("published", "draft")
+            and doc.public_title
+            and doc.public_description
+            and publishing_service.portal_open(access.tenant)
+        )
+        if not publish and doc.publication_status == "published":
+            doc.publication_status = "unpublished"
+            doc.visibility = "internal"
+        publishing_service.activate_version(db, doc, v, uid, publish)
+        if publish:
+            doc.visibility = (
+                "public_authenticated" if report["requested_login"] else "public_anonymous"
+            )
+            doc.allow_public_download = report["requested_download"]
+        elif (
+            doc.intended_visibility == "internal"
+            and doc.origin == "member"
+            and v.scan_status == "safe"
+        ):
+            doc.publication_status = "internal"
+    record_audit_event(
+        db,
+        tenant_id=tid,
+        actor_user_id=uid,
+        action="document.malware_incident"
+        if v.security_decision == "QUARANTINE"
+        else "document.rescanned",
+        entity_type="document",
+        entity_id=document_id,
+        details={
+            "decision": v.security_decision,
+            "privacy_confirmed": bool(report.get("privacy_confirmed")),
+        },
+    )
+    db.commit()
+    return report
