@@ -8,8 +8,8 @@ import { DocumentFields, formatBytes, scanLabel } from './DocumentFields'
 export const formats = '.pdf,.docx,.png,.jpg,.jpeg,.webp,.bmp,.tiff'
 
 function outcome(doc) {
+  if (doc.scan_status === 'failed') return 'Verification failed'
   if (doc.extraction_status !== 'completed') return 'Extraction failed'
-  if (doc.scan_status === 'failed') return 'Scan failed'
   if (doc.scan_status === 'suspicious') return 'Blocked'
   if (doc.scan_status !== 'safe') return 'Pending security review'
   if (doc.origin === 'external') return 'Submitted privately'
@@ -145,7 +145,9 @@ export function DocumentUploadQueue({
         stage: result.endsWith('failed') ? 'Failed' : 'Completed',
         result,
         scan: scanLabel(data),
-        error: result.endsWith('failed') ? data.screening_summary : blockedReason,
+        error: result.endsWith('failed')
+          ? data.validation?.action || data.screening_summary
+          : blockedReason,
       })
     } catch (err) {
       update(id, {
