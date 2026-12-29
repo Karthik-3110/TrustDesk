@@ -1,3 +1,7 @@
+import {Directory} from '../features/exchange/Lists'
+import {Notices} from '../features/exchange/Shared'
+import {Requests} from '../features/exchange/Builder'
+import {Apply,Application,Security} from '../features/exchange/Portal'
 import {Personal} from '../pages/Workspaces'
 import { lazy, Suspense, useEffect } from 'react'
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
@@ -210,6 +214,17 @@ export function AppRoutes() {
                   path="/requests/:requestId"
                   element={account(<RequestDetailPage />)}
                 />
+                <Route path="/available" element={account(<Directory />)} />
+                <Route path="/invited" element={account(<Directory mode="invited"/>)} />
+                <Route path="/apply/:id" element={<Apply/>} />
+                <Route path="/my-submissions" element={account(<Directory mode="mine"/>)} />
+                <Route path="/my-submissions/:id" element={account(<Application/>)} />
+                <Route path="/notifications" element={account(<Notices/>)} />
+                <Route path="/organization/requests" element={workspace(<Directory mode="requests"/>,['owner','admin','document_manager'])} />
+                <Route path="/organization/requests/:id" element={workspace(<Requests/>,['owner','admin','document_manager'])} />
+                <Route path="/organization/incoming" element={workspace(<Directory mode="incoming"/>,['owner','admin','reviewer'])} />
+                <Route path="/organization/incoming/security" element={workspace(<Security/>,['owner','admin'])} />
+                <Route path="/organization/incoming/:id" element={workspace(<Application staff/>,['owner','admin','reviewer'])} />
                 <Route path="/personal" element={account(<Personal/>)}/>
                 <Route path="/organization" element={account(<OrganizationPage />)} />
                 <Route
