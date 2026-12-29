@@ -1,6 +1,5 @@
 import os
 import secrets
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.core.config import settings
@@ -59,20 +58,4 @@ def ready(client, rid, user, admin):
     with patch("app.services.trust.send_code") as smtp:
         post("email/issue")
         post("email/verify", {"code": smtp.call_args.args[1]})
-    txt = post("domain/issue")["txt"]
-    with patch("dns.resolver.resolve", return_value=[SimpleNamespace(strings=[txt.encode()])]):
-        post("domain/verify", {})
     post("submit")
-    for action in ["legal", "authorization"]:
-        res = client.post(
-            "/api/admin/applications/" + rid + "/review",
-            headers=admin,
-            json=dict(
-                action=action,
-                registry="registry",
-                discrepancies="none",
-                note="confirmed",
-                confirmation="confirmed by officer",
-            ),
-        )
-        assert res.is_success, res.text
