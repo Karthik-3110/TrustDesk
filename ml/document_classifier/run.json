@@ -1,0 +1,17 @@
+{
+  "selected_by_validation": "A",
+  "seed": 42,
+  "distilbert_max_length": 256,
+  "normalize_minilm": true,
+  "source": "TrustDesk synthetic v1",
+  "device": "cuda",
+  "versions": {
+    "torch": "2.14.1+cu130",
+    "transformers": "5.27.1",
+    "sentence-transformers": "6.3.0",
+    "scikit-learn": "1.6.1",
+    "numpy": "2.4.6",
+    "joblib": "1.6.0",
+    "pandas": "2.2.3"
+  }
+}
