@@ -366,12 +366,12 @@ export function RequestOrganizationPage() {
     try {
       await fn()
     } catch (e) {
-      const parsed = extractFieldErrors(e)
+      const { fieldErrors: parsed, formError } = extractFieldErrors(e)
       if (Object.keys(parsed).length) {
         applyFieldErrors(parsed)
         setError('Please fix the highlighted fields.')
       } else {
-        setError(e.message)
+        setError(formError || e.message)
       }
     } finally {
       setBusy(false)
@@ -842,7 +842,25 @@ export function RequestOrganizationPage() {
                   </label>
                   {item?.evidence?.map((e) => (
                     <p key={e.id} className="text-xs text-muted">
-                      {e.name} · Sentinel {e.scan.replaceAll('_', ' ')}
+                      {e.retryable && (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() =>
+                            run(async () => {
+                              await api.post(
+                                path + '/evidence/' + e.id + '/rescan',
+                                null,
+                                { timeout: 180000 },
+                              )
+                              await load()
+                            })
+                          }
+                        >
+                          Retry verification
+                        </button>
+                      )}
+                      {e.name} · Sentinel {e.action || e.scan.replaceAll('_', ' ')}
                     </p>
                   ))}
                 </div>
