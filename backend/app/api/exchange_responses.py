@@ -6,6 +6,8 @@ from pydantic import BaseModel
 
 
 class RequirementView(BaseModel):
+    suggested_type: bool = False
+    expected_type: str | None = None
     name: str
     description: str
     required: bool
@@ -54,6 +56,8 @@ class RequestPage(BaseModel):
 
 
 class FileView(BaseModel):
+    refresh_type: bool = False
+    validation: dict | None = None
     id: int
     requirement: int
     slot: int
@@ -118,6 +122,7 @@ class ReviewerEvent(ApplicantEvent):
 
 
 class ReviewedFile(FileView):
+    report: dict | None = None
     risk: str | None
     model: str | None
 
