@@ -424,7 +424,7 @@ def test_v2_api_end_to_end_and_failure_no_fallback():
             assert r_png.json()["model_version"] == settings.sentinel_v2_model_version
             assert r_png.json()["extraction_status"] == "completed"
 
-            # 5. Empty & corrupt PDF -> REVIEW
+            # 5. Empty PDF -> REVIEW, damaged PDF -> reject
             blank_pdf = _make_pdf_bytes([""])
             r_blank = client.post(
                 f"/api/organizations/{org_a}/documents/upload",
@@ -439,8 +439,8 @@ def test_v2_api_end_to_end_and_failure_no_fallback():
                 files={"file": ("corrupt.pdf", b"%PDF-1.4-corrupted", "application/pdf")},
                 headers=h_a,
             )
-            assert r_corrupt.status_code == 201
-            assert r_corrupt.json()["risk_level"] == "REVIEW"
+            assert r_corrupt.status_code == 415
+            assert "damaged" in r_corrupt.json()["detail"]
 
             # 6. Cross-tenant 403 & unauth 401
             assert (
