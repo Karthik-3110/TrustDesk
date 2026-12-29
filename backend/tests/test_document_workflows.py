@@ -86,10 +86,9 @@ def test_document_lifecycle(workspace):
     assert api.get("/api/admin/overview", headers=h["platform"]).status_code == 200
     assert send(fields, role="member").status_code == 403
     assert send({}, b"invalid").status_code == 415
-    assert (
-        send(fields, pdf("Confidential report", True)).json()["extraction_status"]
-        == "password_protected"
-    )
+    locked = send(fields, pdf("Confidential report", True))
+    assert locked.status_code == 415
+    assert "password-protected" in locked.json()["detail"]
     rid = str(uuid4())
     with ThreadPoolExecutor(2) as pool:
         pair = list(pool.map(lambda d: send(d).json(), [{**fields, "request_id": rid}, {}]))
