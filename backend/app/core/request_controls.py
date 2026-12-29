@@ -37,6 +37,7 @@ class RequestControls:
             post
             and path.endswith(("/issue", "/verify", "/reports"))
             or upload
+            or (scope["method"] in ("POST","PUT","DELETE") and "/exchange/" in path)
             or path in ("/api/auth/session", "/api/auth/me", "/api/public/ask")
         ):
             key = (
@@ -45,7 +46,7 @@ class RequestControls:
                 if upload
                 else "challenge"
                 if path.endswith(("/issue", "/verify", "/reports"))
-                else path,
+                else "exchange" if "/exchange/" in path else path,
             )
             now = monotonic()
             start, count = self.clients.get(key, (now, 0))
@@ -55,7 +56,7 @@ class RequestControls:
             self.clients.move_to_end(key)
             if len(self.clients) > 10000:
                 self.clients.popitem(last=False)
-            limit = 60 if upload else 30
+            limit = 60 if upload else 120 if "/exchange/" in path else 30
             if count >= limit:
                 return await reject(429, "Too many requests. Try again in a minute.")
         if upload:
