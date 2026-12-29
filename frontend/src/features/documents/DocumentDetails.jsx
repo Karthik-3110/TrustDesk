@@ -1,3 +1,4 @@
+import { DocumentReport } from './SecurityReport'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Feedback, Modal } from '../../components/common/Controls'
@@ -16,6 +17,7 @@ export function DocumentDetails({
   refresh,
   action,
 }) {
+  const [expanded, expand] = useState(null)
   const [mode, setMode] = useState('details')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -149,21 +151,15 @@ export function DocumentDetails({
                 )}
             </div>
             {org.permissions.includes('sentinel.read') && (
-              <div className="panel stack">
-                <h2>Sentinel scan report</h2>
-                <span className={'status ' + doc.scan_status}>
-                  {scanLabel(doc)}
-                </span>
-                <p>{doc.screening_summary}</p>
-                {doc.suspicious_chunks.map((c) => (
-                  <blockquote key={c.chunk_index}>
-                    Page {c.page} · {c.text_excerpt}
-                  </blockquote>
-                ))}
-                <small>
-                  {doc.model_version} · {doc.chunk_count} fragments checked
-                </small>
-              </div>
+              <DocumentReport
+                path={path}
+                editable={
+                  org.permissions.includes('documents.update') && !doc.archived
+                }
+                manager={manager}
+                save={save}
+                busy={busy}
+              />
             )}
             {!doc.file_available && (
               <p>
@@ -327,6 +323,25 @@ export function DocumentDetails({
                 </span>
                 <p>{v.change_notes}</p>
                 <small>{v.screening_summary}</small>
+                {org.permissions.includes('sentinel.read') && (
+                  <button
+                    className="btn"
+                    aria-expanded={expanded === v.id}
+                    onClick={() => expand(expanded === v.id ? null : v.id)}
+                  >
+                    Security report
+                  </button>
+                )}
+                {expanded === v.id && (
+                  <DocumentReport
+                    path={path}
+                    version={v.id}
+                    editable={org.permissions.includes('documents.update')}
+                    manager={manager}
+                    save={save}
+                    busy={busy}
+                  />
+                )}
                 {org.permissions.includes('documents.publish') &&
                   v.scan_status === 'safe' &&
                   v.id !== doc.current_version_id && (
