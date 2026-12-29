@@ -99,6 +99,10 @@ def portal_open(tenant):
 
 def activate_version(db, doc, version, actor, publish):
     now = datetime.now(timezone.utc)
+    from app.services.risk_engine import for_publication
+
+    if publish and not for_publication(version.security_report):
+        raise HTTPException(409, "Rescan and review privacy findings before publication.")
     if publish and (
         doc.origin != "member"
         or doc.archived
@@ -577,7 +581,7 @@ def approve_document_version(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document version not found.",
         )
-    if ver.scan_status != "safe":
+    if not ver.security_report or ver.scan_status != "safe":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
