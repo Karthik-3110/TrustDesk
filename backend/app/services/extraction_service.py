@@ -46,7 +46,7 @@ def _get_ocr_engine() -> RapidOCR:
     if _ocr_engine is None:
         with _ocr_lock:
             if _ocr_engine is None:
-                _ocr_engine = RapidOCR()
+                _ocr_engine = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
     return _ocr_engine
 
 
@@ -68,6 +68,7 @@ class ExtractionResult:
     page_count: int
     pages: list[dict]  # [{"page": int, "text": str}]
     error_detail: str | None = None
+    ocr: bool = False
 
 
 def sanitize_filename(filename: str | None) -> str:
@@ -151,15 +152,19 @@ def _extract_pdf(file_path: Path) -> ExtractionResult:
             )
 
         pages: list[dict] = []
+        used_ocr=False
         for idx, page in enumerate(doc, start=1):
             text = (page.get_text("text") or "").strip()
-            if len(text) < 25:
+            if len(text) < 25 or text.count("\ufffd") > len(text)*0.05:
                 try:
                     if page.rect.width * page.rect.height * (200 / 72) ** 2 > 24_000_000:
                         raise ValueError("Page exceeds OCR pixel budget")
+                    used_ocr=True
                     pix = page.get_pixmap(dpi=200)
                     ocr_text = _run_ocr_on_image_bytes(pix.tobytes("png"))
-                    if ocr_text:
+                    if ocr_text and text.casefold() not in ocr_text.casefold():
+                        text = (text+"\n"+ocr_text).strip()
+                    elif ocr_text:
                         text = ocr_text
                 except Exception as exc:
                     logger.warning(
@@ -182,7 +187,7 @@ def _extract_pdf(file_path: Path) -> ExtractionResult:
         return ExtractionResult(
             extraction_status="completed",
             page_count=total_pages,
-            pages=pages,
+            pages=pages, ocr=used_ocr,
         )
     except Exception as exc:
         logger.warning("PDF extraction error: %s", type(exc).__name__)
@@ -209,15 +214,15 @@ def _extract_docx(file_path: Path) -> ExtractionResult:
         )
 
     parts: list[str] = []
-    for para in document.paragraphs:
-        if para.text and para.text.strip():
-            parts.append(para.text.strip())
-
-    for table in document.tables:
-        for row in table.rows:
-            row_cells = [cell.text.strip() for cell in row.cells if cell.text and cell.text.strip()]
-            if row_cells:
-                parts.append(" | ".join(row_cells))
+    for block in document.iter_inner_content():
+        if isinstance(block, docx.text.paragraph.Paragraph):
+            if block.text.strip():
+                parts.append(block.text.strip())
+        else:
+            for row in block.rows:
+                cells=[cell.text.strip() for cell in row.cells if cell.text.strip()]
+                if cells:
+                    parts.append(" | ".join(cells))
 
     combined = "\n".join(parts).strip()
     if not combined:
