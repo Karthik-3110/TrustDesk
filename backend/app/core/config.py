@@ -53,6 +53,22 @@ class Settings:
             if any(not origin.startswith("https://") or "*" in origin for origin in self.allowed_origins):
                 raise RuntimeError("Configure explicit HTTPS origins for production.")
 
+        self.document_classifier_enabled = os.getenv("DOCUMENT_CLASSIFIER_ENABLED", "true").lower() == "true"
+        self.document_classifier_model_path = os.getenv("DOCUMENT_CLASSIFIER_MODEL_PATH", "document_classifier/A_tfidf.joblib")
+        self.document_classifier_labels_path = os.getenv("DOCUMENT_CLASSIFIER_LABELS_PATH", "document_classifier/labels.json")
+        self.document_classifier_confidence_threshold = float(os.getenv("DOCUMENT_CLASSIFIER_CONFIDENCE_THRESHOLD", "0.80"))
+        self.classification_margin = float(os.getenv("DOCUMENT_CLASSIFIER_MIN_MARGIN", "0.12"))
+        self.classification_groups = int(os.getenv("DOCUMENT_CLASSIFIER_MIN_GROUPS", "3"))
+        if not (0 <= self.classification_margin <= 1 and self.classification_groups >= 3 and 0 <= self.document_classifier_confidence_threshold <= 1):
+            raise ValueError("Invalid document classification settings.")
+        self.clamav_enabled = os.getenv("CLAMAV_ENABLED", "true").lower() == "true"
+        self.clamav_host = os.getenv("CLAMAV_HOST", "127.0.0.1")
+        self.clamav_port = int(os.getenv("CLAMAV_PORT", "3310"))
+        self.clamav_timeout_seconds = int(os.getenv("CLAMAV_TIMEOUT_SECONDS", "60"))
+        self.pii_detection_enabled = os.getenv("PII_DETECTION_ENABLED", "true").lower() == "true"
+        self.pii_language = os.getenv("PII_LANGUAGE", "en")
+        self.document_scan_cache_enabled = os.getenv("DOCUMENT_SCAN_CACHE_ENABLED", "true").lower() == "true"
+        self.document_scan_cache_ttl_hours = int(os.getenv("DOCUMENT_SCAN_CACHE_TTL_HOURS", "24"))
         # Sentinel ML configuration
         raw_model_path = os.getenv("SENTINEL_MODEL_PATH")
         if raw_model_path and raw_model_path.strip():
