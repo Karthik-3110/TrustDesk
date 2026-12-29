@@ -27,5 +27,27 @@ services:
       timeout: 5s
       retries: 10
 
+  clamav:
+    image: clamav/clamav:stable
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3310:3310"
+    volumes:
+      - clamav_signatures:/var/lib/clamav
+    environment:
+      CLAMD_CONF_StreamMaxLength: 32M
+      CLAMD_CONF_MaxFileSize: 64M
+      CLAMD_CONF_MaxScanSize: 128M
+      CLAMD_CONF_AlertExceedsMax: "yes"
+      CLAMD_CONF_MaxThreads: 3
+      CLAMD_CONF_ConcurrentDatabaseReload: "no"
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      start_period: 180s
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
 volumes:
+  clamav_signatures:
   trustdesk_postgres_data:
