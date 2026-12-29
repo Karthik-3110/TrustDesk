@@ -41,3 +41,11 @@ frontend/playwright-report/
 firebase-debug.log
 .pytest_cache/
 .ruff_cache/
+
+ml/document_classifier/B_encoder/
+ml/document_classifier/C_distilbert/
+ml/document_classifier/B_logistic.joblib
+ml/document_classifier/test_predictions.csv
+ml/document_classifier/epochs.csv
+!ml/document_classifier/A_tfidf.joblib
+!ml/document_classifier/labels.json
