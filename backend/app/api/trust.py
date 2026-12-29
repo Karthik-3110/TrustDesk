@@ -21,10 +21,13 @@ from app.db.models import OrganizationRequest as Application
 from app.services import screening_service as screening
 from app.services import storage_service as storage
 from app.services import trust as t
+from app.services.risk_engine import persist
 
 router = APIRouter(prefix="/api/applications", tags=["verification"])
 admin = APIRouter(
-    prefix="/api/admin/applications", dependencies=[Depends(require_superadmin)], tags=["verification"]
+    prefix="/api/admin/applications",
+    dependencies=[Depends(require_superadmin)],
+    tags=["verification"],
 )
 DB = Annotated[Session, Depends(get_db)]
 Actor = Annotated[User, Depends(get_current_user)]
@@ -188,18 +191,24 @@ def withdraw(id: UUID, user: Actor, db: DB):
 def upload(id: UUID, file: UploadFile, user: Actor, db: DB):
     r = locked(db, id, user)
     t.require(
-        r.stage in {"ready", "email_pending", "domain_pending"}, "Begin verification before uploading."
+        r.stage in {"ready", "email_pending", "domain_pending"},
+        "Begin verification before uploading.",
     )
     name, ext, data = screening.validate_upload(file)
-    result, _ = screening.screen(data, ext, (user.id, id))
+    uid = user.id
+    db.rollback()
+    report = {"purpose": "verification"}
+    result, _ = screening.screen(data, ext, (uid, id), report, (uid, id))
+    r = locked(db, id, user)
+    t.require(r.stage in {"ready", "email_pending", "domain_pending"})
     scan = result["scan_status"]
-    key = (
-        storage.save_document_bytes(tenant_id="verification-" + str(id), extension=ext, data=data)
-        if scan == "safe"
-        else None
-    )
+    key = storage.save_document_bytes(tenant_id="verification-" + str(id), extension=ext, data=data)
     try:
-        db.add(Evidence(request_id=id, name=name, scan=scan, storage_key=key))
+        evidence = Evidence(request_id=id, name=name, scan=scan, storage_key=key)
+        persist(evidence, report)
+        db.add(evidence)
+        if evidence.security_decision == "QUARANTINE":
+            t.event(db, r, user.id, "malware_incident")
         t.event(db, r, user.id, "evidence_" + scan)
         db.commit()
     except Exception:
@@ -259,3 +268,26 @@ def review(id: UUID, body: Decision, db: DB):
         t.event(db, r, None, k, stage, body.note.strip())
     db.commit()
     return {"stage": stage}
+
+
+@router.post("/{id}/evidence/{eid}/rescan")
+def retry_evidence(id: UUID, eid: UUID, db: DB, user: Actor):
+    locked(db, id, user)
+    e = db.query(Evidence).filter_by(request_id=id, id=eid).first()
+    t.require(e and (not e.security_report or e.processing_status in ("FAILED", "PENDING")))
+    stamp = e.screened_at
+    report = {"purpose": "verification"}
+    result, _ = screening.rescreen(db, e, (user.id, id), report, user.id)
+    r = locked(db, id, user)
+    e = db.query(Evidence).filter_by(request_id=id, id=eid).with_for_update().first()
+    t.require(e and stamp == e.screened_at)
+    persist(e, report)
+    e.scan = result["scan_status"]
+    t.event(
+        db,
+        r,
+        user.id,
+        "malware_incident" if e.security_decision == "QUARANTINE" else "evidence_" + e.scan,
+    )
+    db.commit()
+    return {"scan": e.scan}
