@@ -1,3 +1,4 @@
+import { Validation, SecurityReport } from '../documents/SecurityReport'
 import { useState, useEffect } from 'react'
 import { Link, useParams, useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../../hooks/useAuth'
@@ -158,16 +159,18 @@ function Attachment({ d, url, reviewing, act, children }) {
           {(d.size / 1024).toFixed(1)} KB · {date(d.created)}
         </small>
       </div>
-      <div className="actions">
-        Sentinel <Badge value={d.security} />
-        {d.model && (
-          <small>
-            {d.model} · {d.risk}
-          </small>
-        )}
-        Review <Badge value={d.decision} />
-        {!d.current && <small>Previous version</small>}
-      </div>
+      {!d.current && <small>Previous version</small>}
+      <Validation
+        value={d.validation}
+        security={d.security}
+        decision={d.decision}
+      />
+      {d.report && (
+        <details>
+          <summary>Sentinel security report</summary>
+          <SecurityReport file={d} />
+        </details>
+      )}
       {d.feedback && <p>{d.feedback}</p>}
       {cleared(d) ? (
         <>
@@ -179,7 +182,7 @@ function Attachment({ d, url, reviewing, act, children }) {
           </button>
           {open && <SecurePreview url={url} d={d} />}
         </>
-      ) : (
+      ) : d.validation ? null : (
         <p>
           {d.security === 'REVIEW'
             ? 'Awaiting security review. Refresh to check clearance.'
@@ -336,7 +339,10 @@ export function Application({ staff = false }) {
         if (active) stage({ i, label: file.name + ' · ' + label })
       }
       update('Uploading')
+      let polling = false
       const timer = setInterval(async () => {
+        if (polling) return
+        polling = true
         try {
           const res = await api.get('/api/uploads/' + progress)
           if (res.data.stage)
@@ -347,6 +353,8 @@ export function Application({ staff = false }) {
             )
         } catch {
           /* upload reports errors */
+        } finally {
+          polling = false
         }
       }, 1300)
       try {
@@ -548,12 +556,83 @@ export function Application({ staff = false }) {
                     reviewing={reviewing}
                     act={act}
                   >
+                    {x.refresh_type &&
+                      !['APPROVED', 'REJECTED', 'WITHDRAWN'].includes(
+                        s.status,
+                      ) && (
+                        <button
+                          className="btn"
+                          disabled={t.busy}
+                          onClick={() =>
+                            t.run(
+                              () =>
+                                api.post(
+                                  url + '/files/' + x.id + '/reclassify',
+                                  null,
+                                  { timeout: 300000 },
+                                ),
+                              'Document matching refreshed.',
+                            )
+                          }
+                        >
+                          Refresh document type
+                        </button>
+                      )}
+                    {staff &&
+                      s.reviewers &&
+                      x.current &&
+                      x.locked &&
+                      (!x.report ||
+                        ['PENDING', 'FAILED'].includes(
+                          x.report.processing_status,
+                        )) &&
+                      ['SUBMITTED', 'RESUBMITTED', 'UNDER_REVIEW'].includes(
+                        s.status,
+                      ) && (
+                        <button
+                          className="btn"
+                          disabled={t.busy}
+                          onClick={() =>
+                            t.run(
+                              () =>
+                                api.post(
+                                  url + '/files/' + x.id + '/rescan',
+                                  null,
+                                  { timeout: 300000 },
+                                ),
+                              'Verification finished.',
+                            )
+                          }
+                        >
+                          Rescan submitted file
+                        </button>
+                      )}
                     {editing &&
                       !review &&
                       x.current &&
                       (!x.locked || x.decision === 'REPLACEMENT_REQUIRED') && (
                         <>
                           <Picker upload={pick} d={d} old={x} busy={t.busy} />
+                          {!x.locked &&
+                            (x.security === 'FAILED' || !x.validation) && (
+                              <button
+                                disabled={t.busy}
+                                className="btn"
+                                onClick={() =>
+                                  t.run(
+                                    () =>
+                                      api.post(
+                                        url + '/files/' + x.id + '/rescan',
+                                        null,
+                                        { timeout: 300000 },
+                                      ),
+                                    'Verification finished.',
+                                  )
+                                }
+                              >
+                                Retry scan
+                              </button>
+                            )}
                           {!x.locked && (
                             <button
                               className="btn justify-self-start"
@@ -613,7 +692,17 @@ export function Application({ staff = false }) {
                 window.scrollTo(0, 0)
               }}
             >
-              Review Application
+              {s.files.some(
+                (x) =>
+                  x.current &&
+                  x.validation?.expected_type &&
+                  x.validation.expected_type !== 'ANY_TYPE' &&
+                  ['UNCERTAIN', 'MISMATCH', 'UNAVAILABLE'].includes(
+                    x.validation?.match_status,
+                  ),
+              )
+                ? 'Continue for manual review'
+                : 'Review Application'}
             </button>
             <small>
               {valid
@@ -775,6 +864,10 @@ export function Security() {
       {r.data?.items.map((d) => (
         <article className="panel stack" key={d.id}>
           <h2>{d.filename}</h2>
+          <details>
+            <summary>Sentinel security report</summary>
+            <SecurityReport file={d} />
+          </details>
           <small>
             {d.model} · {d.risk}
           </small>
