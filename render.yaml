@@ -37,6 +37,8 @@ services:
         value: "true"
       - key: TRUSTDESK_STORAGE_ROOT
         value: /var/data/documents
+      - key: CLAMAV_HOST
+        sync: false
       - key: SENTINEL_ACTIVE_VERSION
         value: v2
       - key: SENTINEL_V2_MODEL_DIR
