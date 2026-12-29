@@ -1,3 +1,4 @@
+import { superAdminApi } from '../../services/api/superadmin'
 import { Verification, Reports } from './Verification'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -144,6 +145,10 @@ export function SuperAdminDashboardPage() {
     try {
       if (tab === 'overview' || tab === 'screening' || tab === 'settings') {
         const data = await saFetchOverview()
+        if (tab === 'screening')
+          data.health = (
+            await superAdminApi.get('/api/superadmin/security/health')
+          ).data
         setOverview(data)
       } else if (tab === 'approvals') {
         const list = await saFetchRequests(statusFilter)
@@ -282,7 +287,12 @@ export function SuperAdminDashboardPage() {
   }
 
   async function handleVerifyOrg(org) {
-    if (!window.confirm(`Mark ${org.name} (${org.organization_id}) as manually verified?`)) return
+    if (
+      !window.confirm(
+        `Mark ${org.name} (${org.organization_id}) as manually verified?`,
+      )
+    )
+      return
     setError('')
     try {
       await saVerifyOrganization(org.organization_id)
@@ -433,6 +443,49 @@ export function SuperAdminDashboardPage() {
             <h1 className="text-2xl font-semibold text-ink">
               Document Screening
             </h1>
+            {overview.health && (
+              <section className="space-y-3">
+                <h2>Sentinel services</h2>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {Object.entries({
+                    Sentinel: overview.health.sentinel,
+                    'Experiment A': overview.health.classifier,
+                    Presidio: overview.health.presidio,
+                    ClamAV: overview.health.clamav.available,
+                    'Signature database': overview.health.clamav.ready,
+                  }).map(([k, v]) => (
+                    <div className="spread bg-soft p-3 rounded" key={k}>
+                      {k}
+                      <strong>{v ? 'Ready' : 'Unavailable'}</strong>
+                    </div>
+                  ))}
+                </div>
+                <p>
+                  {overview.health.clamav.version} / Signatures{' '}
+                  {overview.health.clamav.signature || 'unavailable'} / Last
+                  successful check{' '}
+                  {overview.health.clamav.last_success
+                    ? new Date(
+                        overview.health.clamav.last_success,
+                      ).toLocaleString()
+                    : 'Never'}
+                </p>
+                <h2>File versions across all workspaces</h2>
+                <dl className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                  {Object.entries({
+                    ...overview.health.metrics,
+                    incidents: overview.health.incidents,
+                  }).map(([k, v]) => (
+                    <div key={k} className="bg-soft p-3 rounded">
+                      <dt className="capitalize text-xs">
+                        {k.replaceAll('_', ' ')}
+                      </dt>
+                      <dd>{v ?? '--'}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            )}
             <div className="rounded-md border border-line bg-surface p-5 space-y-3">
               {Object.keys(overview.screening).length === 0 ? (
                 <p className="text-sm text-muted">No scans recorded yet.</p>
