@@ -433,15 +433,14 @@ def test_sentinel_model_and_document_screening():
             assert r_blank.json()["extraction_status"] == "empty"
             assert r_blank.json()["risk_level"] == "REVIEW"
 
-            # 7. Corrupted PDF -> extraction_status='failed' + REVIEW (never Safe)
+            # 7. Corrupted PDF -> reject before storage
             r_corrupt = client.post(
                 f"/api/organizations/{org_a}/documents/upload",
                 files={"file": ("corrupt.pdf", b"%PDF-1.4-corrupted", "application/pdf")},
                 headers=h_a,
             )
-            assert r_corrupt.status_code == 201
-            assert r_corrupt.json()["extraction_status"] == "failed"
-            assert r_corrupt.json()["risk_level"] == "REVIEW"
+            assert r_corrupt.status_code == 415
+            assert "damaged" in r_corrupt.json()["detail"]
 
             # 8. Unsupported file -> 415
             assert (
