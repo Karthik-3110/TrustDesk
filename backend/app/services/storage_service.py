@@ -14,7 +14,10 @@ def _ensure_root() -> Path:
 
 
 def compute_sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+    digest = hashlib.sha256()
+    for offset in range(0,len(data),65536):
+        digest.update(memoryview(data)[offset:offset+65536])
+    return digest.hexdigest()
 
 
 def save_document_bytes(*, tenant_id: str, extension: str, data: bytes) -> str:
