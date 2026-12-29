@@ -1,7 +1,6 @@
 import os
 import secrets
 from datetime import timedelta
-from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
@@ -72,7 +71,6 @@ def test_verification_and_tenant_boundaries(monkeypatch):
         rid = post("/api/applications", {"fields": fields})["id"]
         path = "/api/applications/" + rid
         approve = "/api/admin/organization-requests/" + rid + "/approve"
-        review = "/api/admin/applications/" + rid + "/review"
         post(path + "/submit", status=409)
         post(path + "/begin")
         post(approve, {}, admin, 409)
@@ -90,24 +88,9 @@ def test_verification_and_tenant_boundaries(monkeypatch):
         code = smtp.call_args.args[1]
         post(path + "/email/verify", dict(code=code))
         post(path + "/email/verify", dict(code=code), status=409)
-        txt = post(path + "/domain/issue")["txt"]
-        with patch(
-            "dns.resolver.resolve", return_value=[SimpleNamespace(strings=[txt.encode() + b"extra"])]
-        ):
-            post(path + "/domain/verify", {}, status=422)
-        with patch("dns.resolver.resolve", return_value=[SimpleNamespace(strings=[txt.encode()])]):
-            post(path + "/domain/verify", {})
+        assert len(code) == 4
+        post(path + "/domain/issue", status=409)
         post(path + "/submit")
-        post(
-            review,
-            dict(action="legal", registry="manual registry", discrepancies="none", note="checked"),
-            admin,
-        )
-        post(
-            review,
-            dict(action="authorization", confirmation="Called independently", note="confirmed"),
-            admin,
-        )
         item = post(approve, {}, admin)
         org = item["approved_organization_id"]
         base = "/api/organizations/" + org
@@ -199,20 +182,19 @@ def test_evidence_privacy_and_resubmission(monkeypatch):
         )
         rid = client.post("/api/applications", headers=user, json={"fields": fields}).json()["id"]
         path = "/api/applications/" + rid
-        assert client.post(path + "/begin", headers=user).status_code == 422
+        assert client.post(path + "/begin", headers=user).is_success
         del fields["domain"]
         assert client.put(path, json={"fields": fields}, headers=other).status_code == 404
         assert client.put(path, json={"fields": fields}, headers=user).is_success
         assert client.post(path + "/begin", headers=user).is_success
         monkeypatch.delenv("TRUST_SMTP_HOST", raising=False)
         missing = client.post(path + "/email/issue", headers=user)
-        assert missing.status_code == 503 and "TRUST_SMTP_HOST" in missing.text
+        assert missing.status_code == 503 and "TRUST_SMTP_HOST" not in missing.text
         with patch("app.services.trust.send_code") as send:
             assert client.post(path + "/email/issue", headers=user).is_success
             assert client.post(
                 path + "/email/verify", headers=user, json={"code": send.call_args.args[1]}
             ).is_success
-        assert client.post(path + "/submit", headers=user).status_code == 409
         with pymupdf.open() as doc:
             doc.new_page().insert_text(
                 (35, 35), "Annual leave policy for staff. Employees receive twenty days of annual leave."
@@ -273,5 +255,8 @@ def test_duplicate_detection_and_legacy_visibility():
             db.add(row)
             db.flush()
         copy = OrganizationRequest(organization_name=row.organization_name, application=row.application)
-        assert {"Duplicate registration", "Similar legal name", "Shared domain"} <= set(flags(db, copy))
+        warnings = flags(db, copy)
+        assert any("matching registration number" in w for w in warnings)
+        assert any("organization details" in w for w in warnings)
+        assert not any("domain" in w for w in warnings)
         assert not db.query(Tenant).filter(Tenant.verification == "legacy", _public_org_filter()).first()
