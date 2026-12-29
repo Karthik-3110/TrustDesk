@@ -16,7 +16,12 @@ test('independent admin session and mobile public directory', async ({
   await page.getByText('Applications & verification').click()
   await expect(page.getByText('Verification center')).toBeVisible()
   await page.getByText('Approved', { exact: true }).first().click()
-  await expect(page.getByText('Verification history')).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Organization information' }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Applicant information' }),
+  ).toBeVisible()
   await page.getByRole('button', { name: 'Reported organizations' }).click()
   await expect(
     page.getByRole('heading', { name: 'Reported organizations' }),
@@ -50,11 +55,26 @@ test('personal dashboard saves and resumes a draft', async ({ page }) => {
   await page.reload()
   await expect(page.getByLabel(/display name/i)).toHaveValue(name)
   await page.getByRole('button', { name: 'Continue' }).click()
+  await expect(page.locator('#field-legal_name')).toBeFocused()
   await expect(
-    page.getByRole('heading', { name: 'Legal identity' }),
+    page.getByText('Organization legal name is required.'),
   ).toBeVisible()
-  await page.getByRole('button', { name: 'Continue' }).click()
-  await expect(page.getByRole('heading', { name: 'Applicant' })).toBeVisible()
-  await page.getByRole('button', { name: 'Begin verification' }).click()
-  await expect(page.getByRole('alert')).toContainText('legal_name')
+  for (const [field, value] of Object.entries({
+    legal_name: name,
+    industry: 'Education',
+    country: 'IN',
+    address: 'Office',
+    description: 'Education and training',
+    contact_email: 'test@example.org',
+  })) {
+    await page.locator('#field-' + field).fill(value)
+  }
+  await page.locator('#field-organization_type').selectOption('Startup')
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: /Applicant and Email Verification/ }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Send 4-digit code' }),
+  ).toBeVisible()
 })
