@@ -13,6 +13,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     UploadFile,
 )
 from fastapi.responses import FileResponse
@@ -42,9 +43,14 @@ from app.db.models import (
 from app.db.models import RequestInvite as Invite
 from app.db.models import Submission as S
 from app.db.models import SubmissionEvent as Event
+from app.services import document_matching as matching
 from app.services.audit_service import record_audit_event
+from app.services.document_classifier import ExpectedType
+from app.services.document_classifier import current as classification_current
+from app.services.document_evidence import ALIASES, suggestions
 from app.services.invitation_service import _hash_token
 from app.services.publishing_service import public_org_filter
+from app.services.risk_engine import applicant_view, persist
 from app.services.screening_service import MIME, screen, validate_upload
 from app.services.storage_service import (
     delete_storage_file,
@@ -181,6 +187,8 @@ class Body(BaseModel):
 
 
 class Requirement(Body):
+    expected_type: ExpectedType | None = None
+    suggested_type: bool = False
     name: str = Field("", max_length=120)
     description: str = ""
     required: bool = True
@@ -285,12 +293,23 @@ def publish(db, r):
         "Only verified public organizations can publish publicly.",
         403,
     )
+    requirements = matching.resolve([dict(item) for item in p["requirements"]])
+    check(
+        all(
+            item.get("expected_type") or len(suggestions(item["name"])) < 2
+            for item in requirements
+        ),
+        "Choose the intended type for each ambiguous requirement.",
+        422,
+    )
+    r.spec = {**p, "requirements": requirements}
     r.status = "OPEN"
 
 
 @router.get("/limits")
 def limits(user: Actor):
     return {
+        "type_aliases": ALIASES,
         "formats": FORMATS,
         "mb": settings.max_upload_bytes // MB,
         "files": settings.max_upload_files,
@@ -319,6 +338,7 @@ def save(
     for field in ("title", "start", "deadline", "capacity", "visibility"):
         setattr(r, field, getattr(body, field))
     r.spec = body.model_dump(mode="json")
+    matching.resolve(r.spec["requirements"])
     db.add(r)
     db.flush()
     audit(db, r, a.user, "updated" if rid else "created")
@@ -626,7 +646,10 @@ def claim(rid: int, body: Claim, user: Actor, db: DB):
     r = found(db.get(R, rid))
     t = access(db, r, user, body.token)
     s = db.query(S).filter_by(request_id=rid, applicant=user.id).first()
-    return dict(**request_data(r, t), application=s.id if s else None)
+    spec = request_data(r, t)
+    if s and s.requirement_snapshot is not None:
+        spec["requirements"] = s.requirement_snapshot
+    return dict(**spec, application=s.id if s else None)
 
 
 def lock_request(db, rid):
@@ -742,6 +765,18 @@ def upload_target(db, r, s, idx, replace, version):
     return req, old
 
 
+def exchange_status(scan, report):
+    if report.get("final_decision") == "QUARANTINE":
+        return "SUSPICIOUS"
+    if report.get("processing_status") != "COMPLETE":
+        return "FAILED"
+    return {
+        "safe": "SAFE",
+        "requires_review": "REVIEW",
+        "suspicious": "SUSPICIOUS",
+    }.get(scan["scan_status"], "FAILED")
+
+
 @router.post("/mine/{sid}/upload")
 def upload(
     sid: int,
@@ -762,24 +797,19 @@ def upload(
     )
     uid, tid = user.id, r.tenant_id
     db.commit()
-    key = save_document_bytes(tenant_id=tid, extension=ext, data=data)
+    key = None
     try:
-        try:
-            scan, _ = screen(data, ext, (uid, progress))
-            scan.pop("suspicious_chunks", None)
-        except Exception:  # noqa: BLE001 - extraction runtimes must fail closed
-            scan = {"extraction_status": "failed", "scan_status": "failed"}
-        security = (
-            {
-                "requires_review": "REVIEW",
-                "safe": "SAFE",
-                "suspicious": "SUSPICIOUS",
-            }.get(scan["scan_status"], "FAILED")
-            if scan["extraction_status"] == "completed"
-            else "FAILED"
-        )
+        report = {"purpose": "external", "expected_type": req.get("expected_type")}
+        scan, _ = screen(data, ext, (uid, progress), report, (tid, uid, sid))
+        scan.pop("suspicious_chunks", None)
+        security = exchange_status(scan, report)
         r, s = applicant(db, user, sid, True)
         req, old = upload_target(db, r, s, requirement, replace, version)
+        check(
+            req.get("expected_type") == report.get("expected_type"),
+            "Requirement changed. Refresh first.",
+        )
+        key = save_document_bytes(tenant_id=tid, extension=ext, data=data)
         slot = (
             old.slot
             if old
@@ -812,8 +842,30 @@ def upload(
             scan=scan,
             security=security,
         )
+        duplicate = db.query(File).filter_by(
+            submission_id=sid, checksum_sha256=report["sha256"]
+        )
+        if old and old.checksum_sha256 == report["sha256"]:
+            report["duplicate"] = "UNCHANGED"
+        elif duplicate.first():
+            report["duplicate"] = "APPLICATION"
+        elif (
+            db.query(File)
+            .join(S, S.id == File.submission_id)
+            .join(R, R.id == S.request_id)
+            .filter(
+                R.tenant_id == tid,
+                File.checksum_sha256 == report["sha256"],
+                File.locked,
+            )
+            .first()
+        ):
+            report["duplicate"] = "ORGANIZATION"
+        persist(d, report)
         db.add(d)
         db.flush()
+        if d.security_decision == "QUARANTINE":
+            event(db, r, s, user, "malware_incident", file=d)
         event(
             db, r, s, user, "document_replaced" if old else "document_uploaded", file=d
         )
@@ -869,7 +921,12 @@ def validate_files(r, files):
             422,
         )
     for d in files:
-        check(d.security in CLEAR, "Resolve all security checks before continuing.")
+        check(
+            d.security_report
+            and d.security_report.get("submission_eligible")
+            and d.security in CLEAR,
+            "Resolve all security checks before continuing.",
+        )
         check(d.decision != "REPLACEMENT_REQUIRED", "Replace every requested file.")
         check(
             resolve_storage_path(d.storage_key),
@@ -1022,7 +1079,7 @@ def review(
                 )
             if action in ("accept", "replace", "feedback"):
                 file = found(next((d for d in files if d.id == body.file), None))
-                check(file.locked and file.security in CLEAR)
+                check(file.locked and (action == "replace" or file.security in CLEAR))
                 if action == "feedback":
                     check(body.feedback or body.notes, "Enter feedback or a note.", 422)
                 else:
@@ -1071,6 +1128,9 @@ def review(
 
 def file_data(d, staff_view=False):
     result = {
+        "validation": applicant_view(d.security_report),
+        "refresh_type": matching.eligible(d)
+        and not classification_current(d.security_report["classification"]),
         "id": d.id,
         "requirement": d.requirement,
         "slot": d.slot,
@@ -1086,7 +1146,11 @@ def file_data(d, staff_view=False):
         "created": d.created_at,
     }
     if staff_view:
-        result.update(model=d.scan.get("model_version"), risk=d.scan.get("risk_level"))
+        result.update(
+            report=d.security_report,
+            model=d.scan.get("model_version"),
+            risk=d.scan.get("risk_level"),
+        )
     return result
 
 
@@ -1120,8 +1184,11 @@ def detail(db, r, s, a=None):
         files = files.filter(File.locked)
     else:
         files = files.filter(or_(File.current, File.locked))
+    spec = request_data(r, t)
+    if s.requirement_snapshot is not None:
+        spec["requirements"] = s.requirement_snapshot
     data.update(
-        spec=request_data(r, t),
+        spec=spec,
         phone=s.phone,
         message=s.message,
         files=[file_data(d, bool(a)) for d in files.order_by(File.id)],
@@ -1219,6 +1286,7 @@ def restricted(db, a):
             R.tenant_id == a.tenant.id,
             File.current,
             File.security == "REVIEW",
+            File.security_decision == "MANUAL_SECURITY_REVIEW",
             S.applicant != a.user.id,
             S.status.in_(["DRAFT", "CORRECTION_REQUESTED"]),
         )
@@ -1270,6 +1338,25 @@ def clear(
 ):
     d = found(restricted(db, a).filter(File.id == fid).with_for_update().first())
     s = db.get(S, d.submission_id)
+    from app.services.risk_engine import decide
+
+    req = db.get(R, s.request_id).spec["requirements"][d.requirement]
+    old = d.security_report["classification"]
+    revised = (
+        matching.match(old, req.get("expected_type"))
+        if classification_current(old)
+        else old
+    )
+    reviewed = decide(
+        {**d.security_report, "classification": revised, "review": decision}
+    )
+    d.classification_status = revised["match_status"]
+    check(
+        decision != "clear" or reviewed["submission_eligible"],
+        "Mandatory checks incomplete.",
+    )
+    d.security_report = reviewed
+    d.security_decision = reviewed["final_decision"]
     d.security = "CLEARED" if decision == "clear" else "SUSPICIOUS"
     event(db, db.get(R, s.request_id), s, a.user, "security_" + decision, file=d)
     notify(
@@ -1480,3 +1567,196 @@ def read(db: DB, user: Actor, nid: UUID | None = None):
     q.update({"read_at": now()})
     db.commit()
     return {"ok": True}
+
+
+@router.post("/mine/{sid}/files/{fid}/rescan")
+def retry_file(sid: int, fid: int, db: DB, user: Actor):
+    from app.services.screening_service import rescreen
+
+    r, s = applicant(db, user, sid)
+    writable(db, r, s)
+    d = found(
+        db.query(File)
+        .filter_by(id=fid, submission_id=sid, current=True, locked=False)
+        .first()
+    )
+    check(
+        not d.security_report or d.processing_status in ("PENDING", "FAILED"),
+        "Replace this file instead.",
+    )
+    version, uid = s.version, user.id
+    report = {
+        "purpose": "external",
+        "expected_type": r.spec["requirements"][d.requirement].get("expected_type"),
+    }
+    scan, _ = rescreen(db, d, (r.tenant_id, uid, sid), report, uid)
+    r, s = applicant(db, user, sid, True)
+    writable(db, r, s)
+    fresh(s, version)
+    d = found(
+        db.query(File)
+        .filter_by(id=fid, submission_id=sid, current=True, locked=False)
+        .first()
+    )
+    check(
+        report["expected_type"]
+        == r.spec["requirements"][d.requirement].get("expected_type"),
+        "Requirement changed. Refresh first.",
+    )
+    scan.pop("suspicious_chunks", None)
+    report["duplicate"] = (d.security_report or {}).get("duplicate", "NONE")
+    persist(d, report)
+    d.scan = scan
+    d.security = exchange_status(scan, report)
+    event(
+        db,
+        r,
+        s,
+        user,
+        "malware_incident"
+        if d.security_decision == "QUARANTINE"
+        else "screening_retry",
+        file=d,
+    )
+    if d.security == "REVIEW":
+        staff(db, r, s, "Security review required", True)
+    db.commit()
+    return applicant_view(report)
+
+
+@router.post(ORG + "/incoming/{sid}/files/{fid}/rescan")
+def retry_incoming(
+    sid: int,
+    fid: int,
+    request: Request,
+    db: DB,
+    a: Annotated[OrganizationAccess, Depends(permitted("submissions.security"))],
+):
+    """Upgrade legacy locked files without altering submitted bytes or business decisions."""
+    from app.services.screening_service import rescreen
+
+    r, s = incoming(db, a, sid)
+    d = found(
+        db.query(File)
+        .filter_by(id=fid, submission_id=sid, current=True, locked=True)
+        .first()
+    )
+    check(
+        s.status in PENDING
+        and (not d.security_report or d.processing_status in ("PENDING", "FAILED"))
+    )
+    uid, org, version = a.user.id, a.tenant.organization_id, s.version
+    report = {
+        "purpose": "external",
+        "expected_type": r.spec["requirements"][d.requirement].get("expected_type"),
+    }
+    scan, _ = rescreen(db, d, (r.tenant_id, s.applicant, sid), report, uid)
+    a = permitted("submissions.security")(
+        require_organization_membership(org, request, a.user, db)
+    )
+    r, s = incoming(db, a, sid)
+    fresh(s, version)
+    d = found(
+        db.query(File)
+        .filter_by(id=fid, submission_id=sid, current=True, locked=True)
+        .first()
+    )
+    check(
+        report["expected_type"]
+        == r.spec["requirements"][d.requirement].get("expected_type"),
+        "Requirement changed. Refresh first.",
+    )
+    scan.pop("suspicious_chunks", None)
+    report["duplicate"] = (d.security_report or {}).get("duplicate", "NONE")
+    persist(d, report)
+    d.scan = scan
+    d.security = exchange_status(scan, report)
+    event(
+        db,
+        r,
+        s,
+        a.user,
+        "malware_incident"
+        if d.security_decision == "QUARANTINE"
+        else "screening_retry",
+        file=d,
+    )
+    db.commit()
+    return report
+
+
+class TypeChange(Body):
+    expected_type: ExpectedType
+    previous: ExpectedType | None
+
+
+@router.put(ORG + "/requests/{rid}/requirements/{index}/type")
+def change_type(
+    rid: int,
+    index: int,
+    body: TypeChange,
+    db: DB,
+    a: Annotated[OrganizationAccess, Depends(permitted("requests.update"))],
+):
+    check(
+        a.membership.role == "owner",
+        "Only the owner may change published matching rules.",
+        403,
+    )
+    r = owned(db, a, rid)
+    check(r.status in ("OPEN", "PAUSED"))
+    check(0 <= index < len(r.spec["requirements"]), "Requirement unavailable.", 404)
+    check(
+        r.spec["requirements"][index].get("expected_type") == body.previous,
+        "Request changed. Refresh first.",
+    )
+    matching.correct(db, r, index, body.expected_type, a.user.id)
+    db.commit()
+    return {"ok": True}
+
+
+def refresh_type(db, sid, fid, user, organization=None, request=None):
+    def target(access):
+        r, s = incoming(db, access, sid) if access else applicant(db, user, sid, True)
+        check(s.status not in matching.FINAL, "This submission is finalized.")
+        file = found(
+            db.query(File).filter_by(submission_id=sid, id=fid, current=True).first()
+        )
+        check(not access or file.locked, "File unavailable.", 403)
+        check(matching.eligible(file), "Complete security checks first.")
+        return r, s, file, r.spec["requirements"][file.requirement].get("expected_type")
+
+    r, s, file, expected = target(organization)
+    stamp = (s.version, file.screened_at, file.checksum_sha256, expected)
+    org = organization.tenant.organization_id if organization else None
+    result = matching.recompute(db, file, expected)
+    if org:
+        organization = permitted("submissions.review")(
+            require_organization_membership(org, request, user, db)
+        )
+    r, s, file, expected = target(organization)
+    check(
+        user.is_active
+        and stamp == (s.version, file.screened_at, file.checksum_sha256, expected),
+        "File changed. Refresh first.",
+    )
+    matching.replace_result(file, result)
+    audit(db, r, user, "classification_refreshed", s)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/mine/{sid}/files/{fid}/reclassify")
+def refresh_own(sid: int, fid: int, db: DB, user: Actor):
+    return refresh_type(db, sid, fid, user)
+
+
+@router.post(ORG + "/incoming/{sid}/files/{fid}/reclassify")
+def refresh_review(
+    sid: int,
+    fid: int,
+    request: Request,
+    db: DB,
+    a: Annotated[OrganizationAccess, Depends(permitted("submissions.review"))],
+):
+    return refresh_type(db, sid, fid, a.user, a, request)
