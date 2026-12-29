@@ -1,0 +1,587 @@
+import { useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useOrganization } from '../../hooks/useOrganization'
+import { useResource } from '../../hooks/useResource'
+import { focusFieldByName, extractFieldErrors } from '../../utils/validation'
+import api from '../../services/api/axios'
+import {
+  base,
+  orgPath,
+  Preview,
+  date,
+  local,
+  iso,
+  Loading,
+  useTask,
+} from './Shared'
+const presets = [
+  'Resume',
+  'Academic marksheet',
+  'College ID',
+  'Certificate',
+  'Cover letter',
+  'Signed declaration',
+  'Photograph',
+  'Business registration certificate',
+  'Custom document',
+]
+const categories = [
+  'Recruitment',
+  'Internship application',
+  'Employee onboarding',
+  'College admission',
+  'Scholarship',
+  'Vendor registration',
+  'Compliance',
+  'Document verification',
+  'General document collection',
+  'Other',
+]
+const blank = {
+  title: '',
+  description: '',
+  category: '',
+  department: '',
+  instructions: '',
+  contact: '',
+  start: null,
+  deadline: null,
+  capacity: null,
+  resubmit: true,
+  attempts: null,
+  withdrawal: false,
+  visibility: 'PRIVATE',
+  requirements: [],
+}
+const steps = ['Basic information', 'Documents', 'Access', 'Preview']
+export function Requests() {
+  const { id } = useParams(),
+    { activeOrganization: org } = useOrganization(),
+    t = useTask(),
+    nav = useNavigate()
+  const path = orgPath(org) + '/requests',
+    url = path + '/' + id
+  const [editing, edit] = useState(id === 'new'),
+    [email, setEmail] = useState(''),
+    [days, setDays] = useState(7)
+  const resource = useResource(id === 'new' ? null : url, t.rev),
+    limits = useResource(base + '/limits')
+  const r = resource.data
+  if (!limits.data || (!r && id !== 'new'))
+    return (
+      <div className="page">
+        <Loading resource={limits} />
+        <Loading resource={resource} />
+      </div>
+    )
+  if (editing)
+    return (
+      <Builder
+        org={org}
+        path={path}
+        r={r}
+        limits={limits.data}
+        close={(released) => {
+          edit(false)
+          t.run(
+            async () => {},
+            released ? 'Request published.' : 'Draft saved.',
+          )
+        }}
+      />
+    )
+  const share = location.origin + '/apply/' + id
+  const actions = {
+    DRAFT: ['publish', 'delete'],
+    OPEN: ['pause', 'close'],
+    SCHEDULED: ['pause', 'close'],
+    PAUSED: ['resume', 'close'],
+    CLOSED: ['archive'],
+    EXPIRED: ['archive'],
+  }
+  function act(x) {
+    if (!confirm(x + ' this request?')) return
+    t.run(async () => {
+      const { data } = await api.post(url + '/' + x)
+      if (x === 'duplicate') nav('/organization/requests/' + data.id)
+      if (x === 'delete') nav('/organization/requests')
+    }, 'Request updated.')
+  }
+  function invite(address, action) {
+    t.run(
+      async () => {
+        await api.post(orgPath(org) + '/invitations/' + id, {
+          email: address,
+          action,
+          days,
+        })
+        setEmail('')
+      },
+      action === 'revoke'
+        ? 'Access revoked.'
+        : 'Invitation saved. Check delivery below or refresh.',
+    )
+  }
+  return (
+    <section className="page stack">
+      <Link className="link" to="/organization/requests">
+        ← Document Requests
+      </Link>
+      <h1>Request preview</h1>
+      <Preview r={r} />
+      {t.notice}
+      <fieldset disabled={t.busy} className="actions">
+        {r.status === 'DRAFT' && (
+          <button className="btn primary" onClick={() => edit(true)}>
+            Edit request
+          </button>
+        )}
+        {[...(actions[r.status] || []), 'duplicate'].map((x) => (
+          <button className="btn capitalize" key={x} onClick={() => act(x)}>
+            {x}
+          </button>
+        ))}
+        {org.permissions.includes('submissions.read') && (
+          <Link className="btn" to={'/organization/incoming?request=' + id}>
+            View submissions
+          </Link>
+        )}
+        {r.visibility === 'PUBLIC' && r.status !== 'DRAFT' && (
+          <>
+            <Link to={'/apply/' + id} className="btn">
+              Open public preview
+            </Link>
+            <button
+              className="btn"
+              onClick={() =>
+                t.run(
+                  () => navigator.clipboard.writeText(share),
+                  'Link copied.',
+                  false,
+                )
+              }
+            >
+              Copy link
+            </button>
+            <a
+              className="link"
+              href={'mailto:?body=' + encodeURIComponent(share)}
+            >
+              Share via email
+            </a>
+          </>
+        )}
+      </fieldset>
+      {r.visibility === 'PRIVATE' && r.status !== 'DRAFT' && (
+        <fieldset className="panel stack" disabled={t.busy}>
+          <h2>Submission invitations</h2>
+          <p>
+            Only the invited verified email can access the request. No
+            membership is created.
+          </p>
+          {!['CLOSED', 'ARCHIVED'].includes(r.status) && (
+            <form
+              className="actions"
+              onSubmit={(e) => {
+                e.preventDefault()
+                invite(email, 'invite')
+              }}
+            >
+              <label className="field">
+                Email
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </label>
+              <label className="field">
+                Expires in days
+                <input
+                  required
+                  type="number"
+                  min="1"
+                  max="90"
+                  value={days}
+                  onChange={(e) => setDays(e.target.value)}
+                />
+              </label>
+              <button className="btn primary">Invite</button>
+            </form>
+          )}
+          {r.invitations.map((i) => (
+            <div className="spread" key={i.email}>
+              <span>
+                {i.email} ·{' '}
+                {i.revoked ? 'Revoked' : i.delivery + ' · ' + date(i.expires)}
+              </span>
+              <div className="actions">
+                {!['CLOSED', 'ARCHIVED'].includes(r.status) && (
+                  <button
+                    className="btn"
+                    onClick={() => invite(i.email, 'resend')}
+                  >
+                    Resend
+                  </button>
+                )}
+                {!i.revoked && (
+                  <button
+                    className="btn"
+                    onClick={() => invite(i.email, 'revoke')}
+                  >
+                    Revoke
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </fieldset>
+      )}
+    </section>
+  )
+}
+function Builder({ org, path, r, limits, close }) {
+  const [p, set] = useState(() =>
+      Object.fromEntries(
+        Object.keys(blank).map((k) => [k, r?.[k] ?? blank[k]]),
+      ),
+    ),
+    [step, go] = useState(0),
+    [errors, show] = useState({}),
+    [preset, pick] = useState(presets[0])
+  const nav = useNavigate(),
+    t = useTask(),
+    docs = p.requirements
+  function update(k, v, i) {
+    set(
+      i == null
+        ? { ...p, [k]: v }
+        : {
+            ...p,
+            requirements: docs.map((d, n) => (n === i ? { ...d, [k]: v } : d)),
+          },
+    )
+    show({ ...errors, [(i ?? '') + k]: null, requirements: null })
+  }
+  function field(k, label, type = 'text', i, max) {
+    const v = (i == null ? p : docs[i])[k],
+      name = (i ?? '') + k,
+      error = errors[name]
+    const props = {
+      name,
+      value: type === 'datetime-local' ? local(v) : (v ?? ''),
+      onChange: (e) =>
+        update(
+          k,
+          type === 'datetime-local'
+            ? iso(e.target.value)
+            : type === 'number'
+              ? e.target.value || null
+              : e.target.value,
+          i,
+        ),
+      'aria-invalid': !!error,
+    }
+    if (type === 'checkbox')
+      return (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={v}
+            onChange={(e) => update(k, e.target.checked, i)}
+          />
+          {label}
+        </label>
+      )
+    return (
+      <label className="field">
+        {label}
+        {Array.isArray(type) ? (
+          <select {...props}>
+            <option value="">Choose…</option>
+            {type.map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </select>
+        ) : type === 'area' ? (
+          <textarea {...props} maxLength={4000} rows={3} />
+        ) : (
+          <input
+            {...props}
+            type={type}
+            maxLength={max}
+            min={type === 'number' ? 1 : undefined}
+            max={type === 'number' ? max : undefined}
+          />
+        )}
+        {error && <small role="alert">{error}</small>}
+      </label>
+    )
+  }
+  function invalid(err) {
+    const key = Object.keys(err)[0]
+    show(err)
+    go(/^\d|requirements/.test(key) ? 1 : key === 'visibility' ? 2 : 0)
+    setTimeout(() => focusFieldByName(key), 0)
+  }
+  function save(release) {
+    const e = {}
+    if (release) {
+      for (const k of ['title', 'description', 'category'])
+        if (!p[k].trim()) e[k] = 'This field is required.'
+      if (
+        !p.deadline ||
+        +new Date(p.deadline) <= Date.now() ||
+        (p.start && +new Date(p.deadline) <= +new Date(p.start))
+      )
+        e.deadline = 'Choose a future deadline after the start.'
+      if (!docs.some((d) => d.required))
+        e.requirements = 'Add at least one required document.'
+    }
+    if (p.contact && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.contact))
+      e.contact = 'Enter a valid email.'
+    function number(k, v, max) {
+      if (!Number.isInteger(+v) || v < 1 || v > max)
+        e[k] = 'Enter a whole number from 1 to ' + max
+    }
+    if (p.capacity != null) number('capacity', p.capacity, 1000000)
+    if (p.attempts != null) number('attempts', p.attempts, 100)
+    docs.forEach((d, i) => {
+      if (release && !d.name.trim()) e[i + 'name'] = 'Enter a document name.'
+      number(i + 'mb', d.mb, limits.mb)
+      number(i + 'files', d.files, limits.files)
+      if (!d.formats.length) e[i + 'formats'] = 'Choose an accepted format.'
+    })
+    if (Object.keys(e).length) return invalid(e)
+    t.run(
+      async () => {
+        try {
+          const { data } = await api({
+            url: path + (r ? '/' + r.id : '') + '?release=' + release,
+            method: r ? 'put' : 'post',
+            data: p,
+          })
+          if (r) close(release)
+          else nav('/organization/requests/' + data.id, { replace: true })
+        } catch (err) {
+          const { fieldErrors } = extractFieldErrors(err)
+          if (Object.keys(fieldErrors).length) invalid(fieldErrors)
+          throw err
+        }
+      },
+      '',
+      false,
+    )
+  }
+  function add() {
+    update('requirements', [
+      ...docs,
+      {
+        name: preset === 'Custom document' ? '' : preset,
+        required: true,
+        formats: preset === 'Photograph' ? ['jpg', 'png'] : ['pdf'],
+        mb: Math.min(5, limits.mb),
+        files: 1,
+        description: '',
+        instructions: '',
+      },
+    ])
+  }
+  function move(i, j) {
+    const a = [...docs]
+    a.splice(j, 0, ...a.splice(i, 1))
+    update('requirements', a)
+  }
+  return (
+    <section className="page stack">
+      <small>
+        {org.name} · {org.organization_id}
+      </small>
+      <h1>{r ? 'Edit' : 'Create'} document request</h1>
+      <fieldset disabled={t.busy} className="stack min-w-0">
+        <div className="actions">
+          {steps.map((x, i) => (
+            <button
+              key={x}
+              className={'btn ' + (i === step ? 'primary' : '')}
+              onClick={() => go(i)}
+            >
+              {i + 1}. {x}
+            </button>
+          ))}
+        </div>
+        {step === 0 && (
+          <div className="panel stack">
+            {field('title', 'Request title', 'text', null, 160)}
+            {field('description', 'Description', 'area')}
+            <div className="columns">
+              {field('category', 'Category', categories)}
+              {field('department', 'Department', 'text', null, 120)}
+              {field('contact', 'Contact email', 'email')}
+            </div>
+            {field('instructions', 'Applicant instructions', 'area')}
+            <div className="columns">
+              {field('start', 'Start (optional)', 'datetime-local')}
+              {field('deadline', 'Submission deadline', 'datetime-local')}
+              {field(
+                'capacity',
+                'Maximum submissions (optional)',
+                'number',
+                null,
+                1000000,
+              )}
+            </div>
+            {field('resubmit', 'Allow resubmission', 'checkbox')}
+            {p.resubmit &&
+              field(
+                'attempts',
+                'Maximum attempts (optional)',
+                'number',
+                null,
+                100,
+              )}
+            {field('withdrawal', 'Allow withdrawal', 'checkbox')}
+          </div>
+        )}
+        {step === 1 && (
+          <>
+            <div className="actions">
+              <select
+                className="control"
+                name="requirements"
+                aria-label="Preset"
+                value={preset}
+                onChange={(e) => pick(e.target.value)}
+              >
+                {presets.map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+              <button
+                className="btn"
+                disabled={docs.length >= 50}
+                onClick={add}
+              >
+                Add Document Requirement
+              </button>
+              {errors.requirements && <p role="alert">{errors.requirements}</p>}
+            </div>
+            {docs.map((d, i) => (
+              <article key={i} className="panel stack">
+                <div className="spread">
+                  <h2>Document {i + 1}</h2>
+                  <div className="actions">
+                    <button
+                      className="btn"
+                      disabled={!i}
+                      onClick={() => move(i, i - 1)}
+                    >
+                      Up
+                    </button>
+                    <button
+                      className="btn"
+                      disabled={i === docs.length - 1}
+                      onClick={() => move(i, i + 1)}
+                    >
+                      Down
+                    </button>
+                    <button
+                      className="btn"
+                      onClick={() =>
+                        update(
+                          'requirements',
+                          docs.filter((_, n) => n !== i),
+                        )
+                      }
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+                {field('name', 'Document name', 'text', i, 120)}
+                {field('description', 'Document description', 'area', i)}
+                {field('required', 'Required', 'checkbox', i)}
+                <div className="actions">
+                  Accepted formats{' '}
+                  {limits.formats.map((x) => (
+                    <label className="check" key={x}>
+                      <input
+                        name={i + 'formats'}
+                        type="checkbox"
+                        checked={d.formats.includes(x)}
+                        onChange={(e) =>
+                          update(
+                            'formats',
+                            e.target.checked
+                              ? [...d.formats, x]
+                              : d.formats.filter((v) => v !== x),
+                            i,
+                          )
+                        }
+                      />
+                      {x.toUpperCase()}
+                    </label>
+                  ))}
+                </div>
+                {errors[i + 'formats'] && (
+                  <p role="alert">{errors[i + 'formats']}</p>
+                )}
+                <div className="columns">
+                  {field('mb', 'MB per file', 'number', i, limits.mb)}
+                  {field('files', 'Maximum files', 'number', i, limits.files)}
+                </div>
+                {field('instructions', 'Upload instructions', 'area', i)}
+              </article>
+            ))}
+          </>
+        )}
+        {step === 2 && (
+          <div className="panel stack">
+            {field('visibility', 'Visibility', ['PRIVATE', 'PUBLIC'])}
+            <p>
+              {p.visibility === 'PRIVATE'
+                ? 'Invite verified recipients by email after publication.'
+                : 'Visible to everyone through your verified public profile. Applicants must sign in.'}
+            </p>
+          </div>
+        )}
+        {step === 3 && (
+          <>
+            <Preview
+              r={{
+                ...p,
+                organization: org.name,
+                org: org.organization_id,
+                verification: org.verification,
+                status: 'DRAFT',
+              }}
+            />
+            <p>
+              Publishing locks requirements. Duplicate a published request to
+              make changes.
+            </p>
+          </>
+        )}
+        {t.notice}
+        <div className="actions">
+          <button className="btn" disabled={!step} onClick={() => go(step - 1)}>
+            Previous
+          </button>
+          <button className="btn" onClick={() => save(false)}>
+            Save as Draft
+          </button>
+          {step === 3 ? (
+            <button className="btn primary" onClick={() => save(true)}>
+              Publish Request
+            </button>
+          ) : (
+            <button className="btn primary" onClick={() => go(step + 1)}>
+              Next
+            </button>
+          )}
+        </div>
+      </fieldset>
+    </section>
+  )
+}
