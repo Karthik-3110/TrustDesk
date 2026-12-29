@@ -220,8 +220,14 @@ export function Preview({ r, short = false }) {
               {d.description} {d.instructions}
             </p>
             <small>
-              {d.formats.join(', ').toUpperCase()} · {d.mb} MB per file · Up to{' '}
-              {d.files}
+              {d.expected_type === 'ANY_TYPE'
+                ? 'No type restriction'
+                : d.expected_type
+                  ? 'Expected ' +
+                    d.expected_type.toLowerCase().replaceAll('_', ' ')
+                  : 'Type not configured'}{' '}
+              / {d.formats.join(', ').toUpperCase()} · {d.mb} MB per file · Up
+              to {d.files}
             </small>
           </div>
         ))}
