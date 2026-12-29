@@ -1,3 +1,4 @@
+import {BellLink} from '../../features/exchange/Shared'
 import { useState, useEffect } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import {
@@ -118,12 +119,18 @@ export function Navbar() {
         )}
         <small>Personal workspace</small>
         {link('/personal','Overview',UserCircle)}
+        {link('/available','Available Requests',Files)}
+        {link('/invited','Invited Requests',Mail)}
+        {link('/my-submissions','My Submissions',Send)}
+        <BellLink/>
         <small>Organization</small>
         {link('/organization', 'Dashboard', LayoutDashboard)}
+        {org?.permissions?.includes('requests.read') && link('/organization/requests','Document Requests',Files)}
+        {org?.permissions?.includes('submissions.read') && link('/organization/incoming','Incoming Submissions',Inbox)}
         {org && link('/organization/documents', 'Documents', Files)}
         {org &&
           ['owner', 'admin', 'reviewer'].includes(org.role) &&
-          link('/organization/submissions', 'External submissions', Inbox)}
+          link('/organization/submissions', 'Direct file inbox', Inbox)}
         {org && link('/organization/members', 'Members', Users)}
         {link(
           '/invitations',
@@ -140,7 +147,7 @@ export function Navbar() {
         <small>Public library</small>
         {link('/explore', 'Explore organizations', Globe2)}
         {link('/assistant', 'Library assistant', MessagesSquare)}
-        {link('/outsider', 'My submissions', Send)}
+        {link('/outsider', 'Direct uploads', Send)}
         <small>Account</small>
         {link('/profile', 'Profile', UserCircle)}
         <button
