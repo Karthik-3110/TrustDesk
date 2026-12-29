@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Query
 from sqlalchemy.orm import Session
 
-from app.api.documents import _to_document_response
+from app.api.documents import _to_document_response, upload_response
 from app.core.config import settings
 from app.core.security import get_current_user
 from app.core.tenant import OrganizationAccess, permitted
@@ -44,10 +44,9 @@ def submit(
     tenant = db.query(Tenant).filter(Tenant.slug == slug, _public_org_filter()).first()
     if not tenant:
         raise HTTPException(404, "Organization unavailable.")
-    doc = process_document_upload(
-        db, upload=file, request_id=request_id, access=OrganizationAccess(tenant, None, user)
-    )
-    return _to_document_response(doc)
+    access=OrganizationAccess(tenant,None,user)
+    doc = process_document_upload(db, upload=file, request_id=request_id, access=access)
+    return upload_response(db,doc,access)
 
 
 @router.get("/me/submissions")
