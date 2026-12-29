@@ -903,7 +903,15 @@ class DocumentCategory(Base):
 # 10. DOCUMENT VERSIONS
 # ==========================================
 
-class DocumentVersion(Base):
+class Screening:
+    security_report: Mapped[dict | None] = mapped_column(JSONB)
+    security_decision: Mapped[str | None] = mapped_column(String(40), index=True)
+    processing_status: Mapped[str | None] = mapped_column(String(24), index=True)
+    classification_status: Mapped[str | None] = mapped_column(String(24), index=True)
+    screened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class DocumentVersion(Screening, Base):
 
     __tablename__ = "document_versions"
 
@@ -968,7 +976,7 @@ class DocumentVersion(Base):
     )
 
     checksum_sha256: Mapped[str] = mapped_column(
-        String(64),
+        String(64), index=True,
         nullable=False
     )
 
@@ -1171,7 +1179,8 @@ class Challenge(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
-class Evidence(Base):
+class Evidence(Screening, Base):
+    checksum_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
     __tablename__ = "trust_evidence"
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     request_id: Mapped[UUID] = mapped_column(ForeignKey("organization_requests.id"), index=True)
@@ -1244,6 +1253,7 @@ class RequestInvite(ExchangeRecord, Base):
 
 
 class Submission(ExchangeRecord, Base):
+    requirement_snapshot: Mapped[list | None] = mapped_column(JSONB)
     __tablename__ = "submissions"
     __table_args__ = (
         UniqueConstraint("request_id", "applicant"),
@@ -1271,7 +1281,8 @@ class Submission(ExchangeRecord, Base):
     )
 
 
-class Attachment(ExchangeRecord, Base):
+class Attachment(Screening, ExchangeRecord, Base):
+    checksum_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
     __tablename__ = "submission_documents"
     __table_args__ = (
         CheckConstraint("decision in ('PENDING','ACCEPTED','REPLACEMENT_REQUIRED')"),
