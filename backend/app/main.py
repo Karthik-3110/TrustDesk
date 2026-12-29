@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.api import trust, workspace
+from app.api import trust, workspace, exchange
 from app.api.submissions import router as submissions_router
 from app.api.superadmin import router as superadmin_router
 from app.api.admin import router as admin_router
@@ -83,6 +83,7 @@ app.add_middleware(
     expose_headers=["X-Has-More"],
 )
 
+app.include_router(exchange.router)
 app.include_router(workspace.router)
 app.include_router(trust.router)
 app.include_router(trust.admin)
