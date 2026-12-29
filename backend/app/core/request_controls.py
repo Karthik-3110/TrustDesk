@@ -24,7 +24,7 @@ class RequestControls:
         request = Request(scope)
         path = scope["path"].rstrip("/")
         post = scope["method"] == "POST"
-        upload = post and path.endswith(("/upload", "/versions", "/submissions", "/evidence"))
+        upload = post and path.endswith(("/upload", "/versions", "/submissions", "/evidence", "/rescan", "/reclassify"))
 
         async def reject(code, message):
             return await JSONResponse({"detail": message}, code, headers={"Cache-Control": "no-store"})(
