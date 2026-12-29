@@ -1,0 +1,708 @@
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useResource } from '../../hooks/useResource'
+import api from '../../services/api/axios'
+
+const label = (value) =>
+  value?.replaceAll('_', ' ').toLowerCase() || 'not scanned'
+const percent = (value) =>
+  value == null ? 'Unavailable' : (value * 100).toFixed(2) + '%'
+const when = (value) =>
+  value ? new Date(value).toLocaleString() : 'Not scanned'
+function Status({ value }) {
+  const ok = [
+    'CLEARED',
+    'CLEAN',
+    'VALID',
+    'MATCH',
+    'safe',
+    'completed',
+    'ELIGIBLE',
+    'CLEAR',
+  ].includes(value)
+  const alert = [
+    'QUARANTINE',
+    'INFECTED',
+    'INVALID',
+    'suspicious',
+    'RESTRICTED_SECURITY_REVIEW',
+  ].includes(value)
+  return (
+    <span
+      className={
+        'inline-flex rounded px-2 py-1 text-xs font-semibold capitalize ' +
+        (['NOT_APPLICABLE', 'UNAVAILABLE'].includes(value)
+          ? 'bg-slate-100 text-slate-700'
+          : value === 'MISMATCH'
+            ? 'bg-orange-100 text-orange-900'
+            : ok
+              ? 'bg-emerald-100 text-emerald-900'
+              : alert
+                ? 'bg-red-100 text-red-900'
+                : 'bg-amber-50 text-amber-900')
+      }
+    >
+      {matches[value] || label(value)}
+    </span>
+  )
+}
+
+const title = (value) => label(value).replace(/^./, (c) => c.toUpperCase())
+const matches = {
+  MATCH: 'Matched',
+  MISMATCH: 'Mismatch',
+  UNCERTAIN: 'Uncertain',
+  UNAVAILABLE: 'Identification unavailable',
+  NOT_APPLICABLE: 'No restriction',
+}
+const colors = {
+  MATCH: 'text-emerald-800 bg-emerald-50',
+  MISMATCH: 'text-orange-900 bg-orange-100',
+  UNCERTAIN: 'text-amber-900 bg-amber-100',
+}
+function Identification({ v }) {
+  const detected = v.final_detected_type
+  const unrestricted = v.expected_type === 'ANY_TYPE'
+  const skipped = !v.expected_type || unrestricted
+  const unavailable = v.decision_source === 'UNAVAILABLE'
+  return (
+    <>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+        {skipped ? (
+          <>
+            <dt>Document type restriction</dt>
+            <dd>{unrestricted ? 'None' : 'Not configured'}</dd>
+          </>
+        ) : (
+          <>
+            <dt>Expected document</dt>
+            <dd>{title(v.expected_type)}</dd>
+          </>
+        )}
+        <dt>Detected document</dt>
+        <dd>
+          {detected
+            ? title(detected)
+            : unavailable
+              ? 'Unavailable'
+              : v.policy_version
+                ? 'Uncertain'
+                : 'Not evaluated'}
+        </dd>
+        {!skipped && (
+          <>
+            <dt>Document match</dt>
+            <dd>
+              <span
+                className={
+                  'inline-flex rounded px-2 py-0.5 font-medium ' +
+                  (colors[v.match_status] || 'bg-slate-100 text-slate-700')
+                }
+              >
+                {matches[v.match_status]}
+              </span>
+            </dd>
+          </>
+        )}
+      </dl>
+      {v.match_status === 'MISMATCH' && (
+        <p>
+          This document appears to be a {label(detected)}. Check the selected
+          file, replace it or continue for manual review.
+        </p>
+      )}
+      {v.match_status === 'UNCERTAIN' && (
+        <p>
+          We could not confidently identify this document. You may continue for
+          manual review once security checks pass.
+        </p>
+      )}
+      {unavailable && !skipped && (
+        <p>Document identification is temporarily unavailable.</p>
+      )}
+    </>
+  )
+}
+function Evidence({ v }) {
+  const groups = v.structural_evidence || []
+  return (
+    <div className="space-y-1">
+      {groups.length > 0 && (
+        <ul className="list-disc pl-5">
+          {groups.map((key) => (
+            <li key={key}>
+              {title(key)}{' '}
+              {v.section_names?.includes(key) ? 'section' : 'indicator'}{' '}
+              detected
+            </li>
+          ))}
+        </ul>
+      )}
+      {v.decision_source && (
+        <p>
+          Decision basis /{' '}
+          {v.decision_source === 'ML_AND_STRUCTURE'
+            ? 'Model and document structure'
+            : title(v.decision_source)}
+        </p>
+      )}
+      {v.confidence != null && (
+        <p>
+          Model prediction / {title(v.ml_predicted_type || v.predicted_type)} (
+          {percent(v.ml_confidence ?? v.confidence)})
+        </p>
+      )}
+      {v.prediction_margin != null && (
+        <p>
+          Lead over second prediction / {(100 * v.prediction_margin).toFixed(2)}{' '}
+          percentage points
+        </p>
+      )}
+    </div>
+  )
+}
+export function Validation({ value: v, security, decision }) {
+  const passed = ['SAFE', 'CLEARED'].includes(security)
+  return (
+    <div className="space-y-2 text-sm">
+      {v ? (
+        <Identification v={v} />
+      ) : (
+        <small>Document identification has not run.</small>
+      )}
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+        <dt>Security screening</dt>
+        <dd className={passed ? 'text-emerald-800' : 'text-amber-900'}>
+          {passed ? 'Passed' : title(security)}
+        </dd>
+        <dt>Organization review</dt>
+        <dd>{title(decision)}</dd>
+      </dl>
+      {!passed && v && <p role="status">{v.action}</p>}
+      {v?.duplicate && (
+        <p>
+          {v.duplicate === 'APPLICATION'
+            ? 'This file has already been uploaded in this application.'
+            : 'This replacement is unchanged.'}
+        </p>
+      )}
+      {v?.confidence != null && (
+        <details>
+          <summary>
+            {v.final_detected_type && v.evidence_strength === 'STRONG'
+              ? 'Why was this identified as a ' +
+                label(v.final_detected_type) +
+                '?'
+              : 'Identification details'}
+          </summary>
+          <Evidence v={v} />
+          {v.top_predictions?.map((x) => (
+            <p key={x.type}>
+              {title(x.type)} / {percent(x.score)}
+            </p>
+          ))}
+          <small>Model estimates do not verify authenticity.</small>
+        </details>
+      )}
+    </div>
+  )
+}
+
+export function SecurityReport({ file, report: r = file.report }) {
+  const [copy, setCopy] = useState('')
+  if (!r) return <p>Sentinel 2.0 checks have not run for this version.</p>
+  const c = r.classification,
+    s = r.sentinel,
+    p = r.privacy
+  const checks = [
+    ['Format', r.validation, r.error || r.mime],
+    [
+      'Malware',
+      r.malware.status,
+      [r.malware.version, r.malware.signature, r.malware.detection]
+        .filter(Boolean)
+        .join(' / ') || 'Verification required',
+    ],
+    [
+      'Text extraction',
+      r.extraction,
+      'Readable text is required for screening',
+    ],
+    ['OCR', r.ocr, 'Image and scanned page recognition'],
+    ['Prompt injection', s.scan_status, s.screening_summary],
+    ['Document type', c.match_status, 'Advisory content prediction'],
+    [
+      'Privacy',
+      p.status,
+      p.total_findings == null
+        ? 'Verification required'
+        : p.total_findings + ' potential identifiers',
+    ],
+    ['Duplicates', r.duplicate, 'Compared original file bytes'],
+  ]
+  return (
+    <section
+      className="panel stack min-w-0 text-sm"
+      aria-label="Sentinel security report"
+    >
+      <div className="spread">
+        <h2>Sentinel security report</h2>
+        <Status value={r.final_decision} />
+      </div>
+      <div className="break-words">
+        <strong>{file.filename || file.name}</strong> / {file.id} / v
+        {file.version}
+        <p>
+          {label(r.purpose)} / {file.type || r.mime} /{' '}
+          {(file.size / 1024).toFixed(1)} KB
+        </p>
+        <small>
+          Uploaded {when(file.created)} / Processed in {r.duration_ms} ms
+        </small>
+      </div>
+      <dl className="divide-y divide-line">
+        {checks.map(([name, status, explanation]) => (
+          <div key={name} className="py-2">
+            <div className="spread">
+              <dt className="font-medium">{name}</dt>
+              <dd>
+                <Status value={status} />
+              </dd>
+            </div>
+            <dd className="break-words text-muted">{explanation}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="space-y-2">
+        <h3 className="font-semibold">Document classification</h3>
+        <Identification v={c} />
+        <Evidence v={c} />
+        {c.diagnostics && (
+          <small>
+            {c.diagnostics.pages} pages / {c.diagnostics.characters} characters
+            / {c.diagnostics.words} words / Vocabulary coverage{' '}
+            {percent(c.diagnostics.vocabulary_coverage)}
+          </small>
+        )}
+        {c.top_predictions?.map((x) => (
+          <div key={x.type}>
+            <div className="spread">
+              <span className="capitalize">{label(x.type)}</span>
+              <span>{percent(x.score)}</span>
+            </div>
+            <progress
+              className="w-full accent-teal-600"
+              aria-label={label(x.type)}
+              value={x.score}
+              max="1"
+            />
+          </div>
+        ))}
+        <small>
+          Confidence estimates the category. Authenticity remains unverified.
+        </small>
+      </div>
+      <div>
+        <h3 className="font-semibold">Sentinel / {s.model_version}</h3>
+        <p>
+          Suspicious probability {percent(s.suspicious_probability)} / Risk{' '}
+          {s.suspicious_probability == null ? 'unknown' : s.risk_level}
+        </p>
+        {s.chunks.map((x) => (
+          <p key={x.chunk_index}>
+            Page {x.page} / Chunk {x.chunk_index} /{' '}
+            {percent(x.suspicious_probability)}
+          </p>
+        ))}
+      </div>
+      <div>
+        <h3 className="font-semibold">Privacy findings</h3>
+        {p.categories?.map((x) => (
+          <p className="capitalize" key={x.type}>
+            {label(x.type)} / {x.count}
+          </p>
+        ))}
+        {p.pii_detected && (
+          <p>
+            {p.status === 'SENSITIVE'
+              ? 'Redact financial and government identifiers before publication.'
+              : 'Review personal details before sharing.'}{' '}
+            Pattern matches may be inaccurate.
+          </p>
+        )}
+      </div>
+      <div>
+        <h3 className="font-semibold">File integrity</h3>
+        <p>
+          SHA-256{' '}
+          <code>
+            {r.sha256.slice(0, 12)}...{r.sha256.slice(-8)}
+          </code>{' '}
+          <button
+            type="button"
+            className="underline"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(r.sha256)
+                setCopy('Copied')
+              } catch {
+                setCopy('Clipboard unavailable')
+              }
+            }}
+          >
+            {copy || 'Copy fingerprint'}
+          </button>
+        </p>
+        <small>
+          Last scan {when(file.scanned || file.at || r.started)} / Policy{' '}
+          {r.policy_version}
+        </small>
+      </div>
+      <div className="bg-soft p-3 rounded">
+        <strong>Recommended action</strong>
+        <p>{r.action}</p>
+        {r.warnings.map((w) => (
+          <p key={w} className="capitalize">
+            {label(w)}
+          </p>
+        ))}
+        {r.privacy_confirmed && <p>Privacy review confirmed</p>}
+      </div>
+    </section>
+  )
+}
+
+export function DocumentReport({
+  path,
+  version,
+  editable,
+  manager,
+  save,
+  busy,
+}) {
+  const lookup = version ? '?version=' + version : ''
+  const state = useResource(path + '/security-report' + lookup)
+  if (!state.data)
+    return <p role="status">{state.error || 'Loading report...'}</p>
+  const query = '?version=' + state.data.version_id
+  const r = state.data.report
+  const retry = (confirmPrivacy) =>
+    save(
+      () =>
+        api.post(
+          path +
+            '/rescan' +
+            query +
+            (confirmPrivacy ? '&confirm_privacy=true' : ''),
+          null,
+          { timeout: 300000 },
+        ),
+      confirmPrivacy
+        ? 'Confirm these personal details are authorized for publication? Eligible public drafts will be published.'
+        : 'Run security checks again? Eligible public drafts may be published.',
+    )
+  return (
+    <div className="stack">
+      <SecurityReport file={state.data} />
+      {editable && (
+        <div className="actions">
+          <button disabled={busy} className="btn" onClick={() => retry(false)}>
+            Rescan version
+          </button>
+          {manager &&
+            r?.privacy.status === 'REVIEW' &&
+            !r.privacy_confirmed && (
+              <button
+                className="btn"
+                disabled={busy}
+                onClick={() => retry(true)}
+              >
+                Confirm privacy review
+              </button>
+            )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Distribution({ title, values }) {
+  const max = Math.max(1, ...Object.values(values))
+  return (
+    <div className="space-y-1">
+      <h3 className="font-semibold">{title}</h3>
+      {!Object.keys(values).length && <small>No observations</small>}
+      {Object.entries(values).map(([k, n]) => (
+        <div
+          key={k}
+          className="grid grid-cols-[1fr_30%_2rem] items-center gap-2 text-xs"
+        >
+          <span className="capitalize">{label(k)}</span>
+          <progress
+            aria-label={k}
+            value={n}
+            max={max}
+            className="accent-teal-600 w-full"
+          />
+          <span>{n}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function SecurityOverview({ org }) {
+  const [filter, set] = useState({
+    page: 1,
+    q: '',
+    source: '',
+    status: '',
+    match: '',
+    incidents: false,
+  })
+  const [active, open] = useState(null)
+  const [revision, refresh] = useState(0)
+  const [busy, wait] = useState(false)
+  const [error, fail] = useState('')
+  const base = '/api/organizations/' + org.organization_id
+  const {
+    data,
+    error: loadError,
+    loading,
+  } = useResource(
+    base + '/security/overview?' + new URLSearchParams(filter),
+    revision,
+    220,
+  )
+  const change = (key, v) => {
+    open(null)
+    set({ ...filter, page: 1, [key]: v })
+  }
+  const file = data?.items[active]
+  const admin = org.permissions.includes('submissions.security')
+  async function retry() {
+    if (
+      busy ||
+      !confirm('Rescan this version? Eligible public drafts may be published.')
+    )
+      return
+    wait(true)
+    fail('')
+    try {
+      await api.post(
+        base + '/documents/' + file.id + '/rescan?version=' + file.version_id,
+        null,
+        { timeout: 300000 },
+      )
+      open(null)
+      refresh((v) => v + 1)
+    } catch (e) {
+      fail(e.message)
+    } finally {
+      wait(false)
+    }
+  }
+  return (
+    <div className="stack min-w-0">
+      {data && (
+        <>
+          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {Object.entries(data.metrics).map(([k, v]) => (
+              <div className="rounded bg-soft p-2" key={k}>
+                <dt className="text-xs capitalize">{label(k)}</dt>
+                <dd className="font-semibold">{v ?? '--'}</dd>
+              </div>
+            ))}
+          </dl>
+          <div className="grid gap-5 md:grid-cols-2">
+            {Object.entries(data.charts).map(([k, v]) => (
+              <Distribution
+                key={k}
+                title={
+                  {
+                    decisions: 'Decisions',
+                    types: 'Detected types',
+                    activity: 'Recent screening days',
+                    mismatches: 'Mismatches by detected type',
+                  }[k]
+                }
+                values={v}
+              />
+            ))}
+          </div>
+        </>
+      )}
+      <div className="actions">
+        <input
+          className="control"
+          placeholder="Filename or ID"
+          aria-label="Search scans"
+          value={filter.q}
+          onChange={(e) => change('q', e.target.value)}
+        />
+        {Object.entries({
+          source: ['member', 'external', 'submission'],
+          match: [
+            'MATCH',
+            'MISMATCH',
+            'UNCERTAIN',
+            'NOT_APPLICABLE',
+            'UNAVAILABLE',
+          ],
+          status: [
+            'ELIGIBLE',
+            'QUARANTINE',
+            'SCAN_FAILED',
+            'PROCESSING_PENDING',
+            'RESTRICTED_SECURITY_REVIEW',
+            'MANUAL_SECURITY_REVIEW',
+            'PRIVACY_REVIEW',
+            'BUSINESS_REVIEW',
+            'CLASSIFICATION_REVIEW',
+            'DUPLICATE_WARNING',
+            'REJECT_UPLOAD',
+          ],
+        }).map(([k, list]) => (
+          <select
+            className="control"
+            key={k}
+            aria-label={k}
+            value={filter[k]}
+            onChange={(e) => change(k, e.target.value)}
+          >
+            <option value="">All {k} values</option>
+            {list.map((v) => (
+              <option key={v} value={v}>
+                {label(v)}
+              </option>
+            ))}
+          </select>
+        ))}
+        <label>
+          <input
+            type="checkbox"
+            checked={filter.incidents}
+            onChange={(e) => change('incidents', e.target.checked)}
+          />{' '}
+          Incidents only
+        </label>
+        {admin && (
+          <Link className="btn" to="/organization/incoming/security">
+            Pending security review
+          </Link>
+        )}
+      </div>
+      {(error || loadError) && <p role="alert">{error || loadError}</p>}
+      {loading && <p role="status">Loading scans...</p>}
+      {data && (
+        <>
+          <div className="overflow-x-auto">
+            <table className="text-left text-sm w-full">
+              <thead>
+                <tr>
+                  {[
+                    'Document / ID',
+                    'Source',
+                    'Type',
+                    'Decision',
+                    'Match',
+                    'Privacy',
+                    'Scanned',
+                    'Actions',
+                  ].map((h) => (
+                    <th key={h} className="p-2">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {data.items.map((x, i) => (
+                  <tr
+                    key={x.source + x.version_id}
+                    className="border-t border-line"
+                  >
+                    <td className="p-2 break-all">
+                      {x.name}
+                      <br />
+                      {x.id} / v{x.version}
+                    </td>
+                    <td>{x.source}</td>
+                    <td>{label(x.category)}</td>
+                    <td>
+                      <Status value={x.decision} />
+                    </td>
+                    <td>{label(x.match)}</td>
+                    <td>{label(x.privacy)}</td>
+                    <td>{when(x.at)}</td>
+                    <td>
+                      <button
+                        className="btn"
+                        aria-expanded={active === i}
+                        onClick={() => open(active === i ? null : i)}
+                      >
+                        Report
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {!data.items.length && <p>No matching documents.</p>}
+          <div className="actions">
+            <button
+              className="btn"
+              disabled={filter.page === 1}
+              onClick={() => change('page', filter.page - 1)}
+            >
+              Previous
+            </button>{' '}
+            Page {filter.page}{' '}
+            <button
+              className="btn"
+              disabled={!data.more}
+              onClick={() => change('page', filter.page + 1)}
+            >
+              Next
+            </button>
+          </div>
+          {file && (
+            <>
+              <SecurityReport file={file} />
+              <div className="actions">
+                {file.submission ? (
+                  <Link
+                    className="btn"
+                    to={
+                      '/organization/incoming/' +
+                      file.submission +
+                      '?org=' +
+                      org.organization_id
+                    }
+                  >
+                    Review, request replacement or view history
+                  </Link>
+                ) : (
+                  <>
+                    <button
+                      className="btn"
+                      onClick={() => change('q', file.id)}
+                    >
+                      Version history
+                    </button>
+                    {org.permissions.includes('documents.update') && (
+                      <button className="btn" disabled={busy} onClick={retry}>
+                        Rescan version
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
