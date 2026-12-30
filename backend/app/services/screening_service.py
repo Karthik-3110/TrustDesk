@@ -51,7 +51,7 @@ def cache_key(scope, report):
         report["sha256"],
         av["version"],
         av["signature"],
-        "extract-1",
+        "extract-2",
         report["sentinel"]["model_version"],
         VERSION,
         privacy.VERSION,
@@ -106,7 +106,7 @@ def screen(data, ext, key, report, scope, *, existing=False):
         duplicate="NONE",
         sha256=compute_sha256(data),
         started=datetime.now(UTC).isoformat(),
-        extraction_version="extract-1",
+        extraction_version="extract-2",
     )
     chunks = []
     try:
@@ -129,12 +129,10 @@ def screen(data, ext, key, report, scope, *, existing=False):
                     extraction = extract_text_from_file(path)
                 report.update(
                     extraction=extraction.extraction_status,
-                    ocr=(
-                        "USED"
-                        if extraction.ocr or ext not in (".pdf", ".docx")
-                        else "NOT_REQUIRED"
-                    ),
+                    **extraction.metadata(),
                 )
+                if extraction.error_detail:
+                    report["error"] = extraction.error_detail
                 result.update(
                     extraction_status=extraction.extraction_status,
                     page_count=extraction.page_count,
@@ -160,7 +158,8 @@ def screen(data, ext, key, report, scope, *, existing=False):
                                 text,
                                 expected,
                                 pages=extraction.page_count,
-                                ocr=report["ocr"] == "USED",
+                                ocr=extraction.ocr,
+                                quality=report["extraction_quality"],
                             )
                             _stages[key] = "Checking privacy"
                             report["privacy"] = privacy_findings(scope, report, text)
