@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from threading import Lock
 from typing import Literal, get_args
 
 import joblib
@@ -37,9 +38,15 @@ def trusted(name):
 
 
 class Classifier:
-    model = None
+    def __init__(self):
+        self.model = None
+        self._lock = Lock()
 
-    def load(self):
+    def load(self) -> None:
+        with self._lock:
+            self._load_once()
+
+    def _load_once(self) -> None:
         if self.model is not None or not settings.document_classifier_enabled:
             return
         try:

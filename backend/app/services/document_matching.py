@@ -5,14 +5,13 @@ from datetime import UTC, datetime
 from fastapi import HTTPException
 from sqlalchemy import update
 
-from app.core.config import settings
 from app.db.models import Attachment, AuditLog, Submission
 from app.services.document_classifier import classifier, current, match
 from app.services.document_evidence import suggestions
-from app.services.extraction_service import extract_text_from_file
+from app.services.extraction_service import extract_text
 from app.services.risk_engine import decide
 from app.services.screening_service import _extraction, _inference, _workers
-from app.services.storage_service import compute_sha256, resolve_storage_path
+from app.services.storage_service import read_original, resolve_storage_path
 
 FINAL = ("APPROVED", "REJECTED", "WITHDRAWN")
 
@@ -143,16 +142,14 @@ def recompute(db, file, expected):
     path = resolve_storage_path(file.storage_key)
     digest = file.checksum_sha256
     db.rollback()
-    if (
-        not path
-        or not digest
-        or path.stat().st_size > settings.max_upload_bytes
-        or compute_sha256(path.read_bytes()) != digest
-    ):
+    if not path or not digest:
         raise HTTPException(409, "File integrity could not be verified.")
     with _workers:
+        data, actual = read_original(path)
+        if actual != digest:
+            raise HTTPException(409, "File integrity could not be verified.")
         with _extraction:
-            extracted = extract_text_from_file(path)
+            extracted = extract_text(data, path.suffix.lower())
         if (
             extracted.extraction_status != "completed"
             or len(extracted.pages) != extracted.page_count
