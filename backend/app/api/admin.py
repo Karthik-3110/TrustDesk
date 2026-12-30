@@ -1,20 +1,30 @@
 from datetime import datetime
 from typing import Literal
-from sqlalchemy import func
-from app.services.audit_service import record_audit_event
-from app.core.config import settings
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy import func
 
-from app.api.onboarding import OrganizationRequestResponse, serialize_org_request, serialize_requests
+from app.api.onboarding import (
+    OrganizationRequestResponse,
+    serialize_org_request,
+    serialize_requests,
+)
 from app.api.organizations import OrganizationMemberResponse
+from app.core.config import settings
 from app.core.superadmin import require_superadmin
-from app.db.database import get_db
-from app.db.models import User, AuditLog, Document, Tenant, PlatformSettings, OrganizationRequest
+from app.db.database import DB
+from app.db.models import (
+    AuditLog,
+    Document,
+    OrganizationRequest,
+    PlatformSettings,
+    Tenant,
+    User,
+)
 from app.services import onboarding_service, organization_service
+from app.services.audit_service import record_audit_event
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(require_superadmin)])
 
@@ -65,7 +75,8 @@ class AdminUpdateMemberRoleRequest(BaseModel):
 )
 def admin_list_requests_endpoint(
     status: str | None = Query(default=None),
-    db: Session = Depends(get_db),
+    *,
+    db: DB,
 ) -> list[OrganizationRequestResponse]:
     rows = onboarding_service.admin_list_requests(db, status_filter=status)
     return serialize_requests(rows, db, admin=True)
@@ -77,7 +88,7 @@ def admin_list_requests_endpoint(
 )
 def admin_get_request_endpoint(
     request_id: UUID,
-    db: Session = Depends(get_db),
+    db: DB,
 ) -> OrganizationRequestResponse:
     req = onboarding_service.admin_get_request(db, request_id=request_id)
     return serialize_org_request(req, db, admin=True)
@@ -90,7 +101,8 @@ def admin_get_request_endpoint(
 def admin_approve_request_endpoint(
     request_id: UUID,
     payload: ApproveRequestBody | None = None,
-    db: Session = Depends(get_db),
+    *,
+    db: DB,
 ) -> OrganizationRequestResponse:
     req, _ = onboarding_service.admin_approve_request(
         db,
@@ -108,7 +120,8 @@ def admin_approve_request_endpoint(
 def admin_reject_request_endpoint(
     request_id: UUID,
     payload: RejectRequestBody | None = None,
-    db: Session = Depends(get_db),
+    *,
+    db: DB,
 ) -> OrganizationRequestResponse:
     req = onboarding_service.admin_reject_request(
         db,
@@ -121,7 +134,7 @@ def admin_reject_request_endpoint(
 
 @router.get("/users", response_model=list[AdminUserSummary])
 def admin_list_users_endpoint(
-    db: Session = Depends(get_db),
+    db: DB,
 ) -> list[AdminUserSummary]:
     users = organization_service.admin_list_registered_users(db)
     return [
@@ -137,7 +150,7 @@ def admin_list_users_endpoint(
 
 @router.get("/organizations", response_model=list[AdminOrganizationSummary])
 def admin_list_organizations_endpoint(
-    db: Session = Depends(get_db),
+    db: DB,
 ) -> list[AdminOrganizationSummary]:
     rows = organization_service.admin_list_all_organizations(db)
     return [
@@ -165,7 +178,7 @@ def admin_list_organizations_endpoint(
 )
 def admin_get_organization_endpoint(
     organization_id: str,
-    db: Session = Depends(get_db),
+    db: DB,
 ) -> AdminOrganizationSummary:
     t, count = organization_service.admin_get_organization_by_org_id(db, organization_id=organization_id)
     return AdminOrganizationSummary(
@@ -190,7 +203,7 @@ def admin_get_organization_endpoint(
 )
 def admin_list_organization_members_endpoint(
     organization_id: str,
-    db: Session = Depends(get_db),
+    db: DB,
 ) -> list[OrganizationMemberResponse]:
     t, _ = organization_service.admin_get_organization_by_org_id(db, organization_id=organization_id)
     rows = organization_service.list_organization_members(db, tenant_id=t.id)
@@ -215,7 +228,7 @@ def admin_list_organization_members_endpoint(
 def admin_add_organization_member_endpoint(
     organization_id: str,
     payload: AdminAddMemberRequest,
-    db: Session = Depends(get_db),
+    db: DB,
 ) -> OrganizationMemberResponse:
     membership, user = organization_service.admin_add_organization_member(
         db,
@@ -243,7 +256,7 @@ def admin_update_member_role_endpoint(
     organization_id: str,
     user_id: str,
     payload: AdminUpdateMemberRoleRequest,
-    db: Session = Depends(get_db),
+    db: DB,
 ) -> OrganizationMemberResponse:
     membership, user = organization_service.admin_update_member_role(
         db,
@@ -269,7 +282,7 @@ def admin_update_member_role_endpoint(
 def admin_remove_member_endpoint(
     organization_id: str,
     user_id: str,
-    db: Session = Depends(get_db),
+    db: DB,
 ) -> None:
     t, _ = organization_service.admin_get_organization_by_org_id(db, organization_id=organization_id)
     organization_service.remove_organization_member(
@@ -281,7 +294,7 @@ def admin_remove_member_endpoint(
 
 
 @router.get("/overview")
-def overview(db: Session = Depends(get_db)):
+def overview(db: DB):
     return {
         "accept_requests": db.get(PlatformSettings, 1).accept_requests,
         "organizations": db.query(Tenant).count(),
@@ -307,7 +320,7 @@ def overview(db: Session = Depends(get_db)):
 
 
 @router.get("/activity")
-def activity(page: int = Query(1, ge=1), security: bool = False, db: Session = Depends(get_db)):
+def activity(page: int = Query(1, ge=1), security: bool = False, *, db: DB):
     query = db.query(
         AuditLog.created_at,
         AuditLog.actor_user_id,
@@ -348,7 +361,7 @@ def activity(page: int = Query(1, ge=1), security: bool = False, db: Session = D
 def change_status(
     organization_id: str,
     state: Literal["active", "suspended", "revoked"],
-    db: Session = Depends(get_db),
+    db: DB,
 ):
     tenant, _ = organization_service.admin_get_organization_by_org_id(
         db, organization_id=organization_id
@@ -372,7 +385,7 @@ def change_status(
 @router.post("/organizations/{organization_id}/verify")
 def manually_verify_organization(
     organization_id: str,
-    db: Session = Depends(get_db),
+    db: DB,
 ):
     tenant, _ = organization_service.admin_get_organization_by_org_id(
         db, organization_id=organization_id
@@ -406,7 +419,7 @@ def manually_verify_organization(
 @router.patch("/settings")
 def update_settings(
     accept_requests: bool,
-    db: Session = Depends(get_db),
+    db: DB,
 ):
     config = db.get(PlatformSettings, 1, with_for_update=True)
     config.accept_requests = accept_requests

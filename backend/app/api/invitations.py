@@ -1,14 +1,13 @@
 from datetime import datetime
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user
+from app.core.security import Actor
 from app.core.tenant import OrganizationAccess, permitted
-from app.db.database import get_db
-from app.db.models import User
+from app.db.database import DB
 from app.services import invitation_service
 
 router = APIRouter(tags=["invitations"])
@@ -69,8 +68,8 @@ class InvitationAcceptResponse(BaseModel):
 )
 def create_invitation_endpoint(
     payload: InvitationCreateRequest,
-    access: OrganizationAccess = Depends(permitted("members.invite")),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(permitted("members.invite"))],
+    db: DB,
 ) -> InvitationResponse:
     inv = invitation_service.create_invitation(
         db,
@@ -97,8 +96,8 @@ def create_invitation_endpoint(
     response_model=list[InvitationResponse],
 )
 def list_invitations_endpoint(
-    access: OrganizationAccess = Depends(permitted("members.invite")),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(permitted("members.invite"))],
+    db: DB,
 ) -> list[InvitationResponse]:
     rows = invitation_service.list_organization_invitations(
         db, tenant_id=access.tenant.id
@@ -126,8 +125,8 @@ def list_invitations_endpoint(
 )
 def revoke_invitation_endpoint(
     invitation_id: UUID,
-    access: OrganizationAccess = Depends(permitted("members.invite")),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(permitted("members.invite"))],
+    db: DB,
 ) -> InvitationResponse:
     inv = invitation_service.revoke_invitation(
         db, access=access, invitation_id=invitation_id
@@ -151,8 +150,8 @@ def revoke_invitation_endpoint(
     response_model=list[MyInvitationResponse],
 )
 def list_my_invitations_endpoint(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    current_user: Actor,
+    db: DB,
 ) -> list[MyInvitationResponse]:
     rows = invitation_service.list_my_pending_invitations(
         db, current_user=current_user
@@ -181,8 +180,8 @@ def list_my_invitations_endpoint(
 )
 def accept_my_invitation_endpoint(
     invitation_id: UUID,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    current_user: Actor,
+    db: DB,
 ) -> InvitationAcceptResponse:
     _, tenant, membership = invitation_service.accept_my_invitation(
         db, invitation_id=invitation_id, current_user=current_user
@@ -202,8 +201,8 @@ def accept_my_invitation_endpoint(
 )
 def reject_my_invitation_endpoint(
     invitation_id: UUID,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    current_user: Actor,
+    db: DB,
 ) -> InvitationResponse:
     inv = invitation_service.reject_my_invitation(
         db, invitation_id=invitation_id, current_user=current_user

@@ -1,20 +1,20 @@
 from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user
+from app.core.security import Actor
 from app.core.superadmin import require_superadmin
 from app.core.tenant import (
     PERMISSIONS,
-    permitted,
     OrganizationAccess,
+    permitted,
     require_organization_membership,
     require_organization_owner,
 )
-from app.db.database import get_db
-from app.db.models import Membership, Tenant, User
+from app.db.database import DB
+from app.db.models import Membership, PlatformAdminSession, Tenant, User
 from app.services import organization_service
 
 router = APIRouter(prefix="/api/organizations", tags=["organizations"])
@@ -24,17 +24,6 @@ def _validate_non_empty(value: str, field_label: str) -> str:
     cleaned = value.strip()
     if not cleaned:
         raise ValueError(f"{field_label} cannot be empty.")
-    return cleaned
-
-
-def _validate_optional_url(value: str | None) -> str | None:
-    if value is None:
-        return None
-    cleaned = value.strip()
-    if not cleaned:
-        return None
-    if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
-        raise ValueError("Website must start with http:// or https://.")
     return cleaned
 
 
@@ -58,7 +47,7 @@ class OrganizationCreateRequest(BaseModel):
     @field_validator("website")
     @classmethod
     def check_website(cls, v: str | None) -> str | None:
-        return _validate_optional_url(v)
+        return organization_service.validate_optional_url(v)
 
 
 class OrganizationUpdateRequest(BaseModel):
@@ -81,7 +70,7 @@ class OrganizationUpdateRequest(BaseModel):
     @field_validator("website")
     @classmethod
     def check_website(cls, v: str | None) -> str | None:
-        return _validate_optional_url(v)
+        return organization_service.validate_optional_url(v)
 
 
 class OrganizationResponse(BaseModel):
@@ -144,8 +133,8 @@ def _to_org_response(
 )
 def create_organization_endpoint(
     payload: OrganizationCreateRequest,
-    _session=Depends(require_superadmin),
-    db: Session = Depends(get_db),
+    _session: Annotated[PlatformAdminSession, Depends(require_superadmin)],
+    db: DB,
 ) -> OrganizationResponse:
     owner_email = (payload.official_email or "").strip().lower()
     owner_user = (
@@ -174,8 +163,8 @@ def create_organization_endpoint(
 
 @router.get("", response_model=list[OrganizationResponse])
 def list_organizations_endpoint(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    current_user: Actor,
+    db: DB,
 ) -> list[OrganizationResponse]:
     rows = organization_service.list_user_organizations(db, user_id=current_user.id)
     return [_to_org_response(t, m, count) for t, m, count in rows]
@@ -183,8 +172,8 @@ def list_organizations_endpoint(
 
 @router.get("/{organization_id}", response_model=OrganizationResponse)
 def get_organization_endpoint(
-    access: OrganizationAccess = Depends(require_organization_membership),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(require_organization_membership)],
+    db: DB,
 ) -> OrganizationResponse:
     member_count = organization_service.get_organization_member_count(
         db, tenant_id=access.tenant.id
@@ -195,8 +184,8 @@ def get_organization_endpoint(
 @router.patch("/{organization_id}", response_model=OrganizationResponse)
 def update_organization_endpoint(
     payload: OrganizationUpdateRequest,
-    access: OrganizationAccess = Depends(require_organization_owner),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(require_organization_owner)],
+    db: DB,
 ) -> OrganizationResponse:
     tenant, member_count = organization_service.update_organization(
         db,
@@ -216,8 +205,8 @@ def update_organization_endpoint(
     response_model=list[OrganizationMemberResponse],
 )
 def list_organization_members_endpoint(
-    access: OrganizationAccess = Depends(require_organization_membership),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(require_organization_membership)],
+    db: DB,
 ) -> list[OrganizationMemberResponse]:
     rows = organization_service.list_organization_members(
         db, tenant_id=access.tenant.id
@@ -242,8 +231,8 @@ def list_organization_members_endpoint(
 def owner_update_member_role_endpoint(
     user_id: str,
     payload: OwnerUpdateMemberRoleRequest,
-    access: OrganizationAccess = Depends(permitted("roles.assign")),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(permitted("roles.assign"))],
+    db: DB,
 ) -> OrganizationMemberResponse:
     membership, user = organization_service.owner_update_member_role(
         db,
@@ -268,8 +257,8 @@ def owner_update_member_role_endpoint(
 )
 def owner_remove_member_endpoint(
     user_id: str,
-    access: OrganizationAccess = Depends(permitted("members.remove")),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(permitted("members.remove"))],
+    db: DB,
 ) -> None:
     organization_service.remove_organization_member(
         db,
