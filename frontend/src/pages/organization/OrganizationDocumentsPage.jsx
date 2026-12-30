@@ -319,8 +319,8 @@ export function OrganizationDocumentsPage({ external = false }) {
                         ? d.visibility === 'public_authenticated'
                           ? 'Login required'
                           : 'Anyone can read'
-                        : d.intended_visibility === 'public' && d.scan_status === 'safe'
-                          ? 'Publication blocked'
+                        : d.intended_visibility === 'public'
+                          ? 'Public requested / Private'
                           : d.publication_status === 'internal'
                             ? 'Members only'
                             : 'Private'}
