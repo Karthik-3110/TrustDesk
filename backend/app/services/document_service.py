@@ -188,7 +188,7 @@ def _process(
         "requested_download": allow_public_download,
         "requested_login": require_visitor_login,
     }
-    result, chunks = screen(data, ext, (user_id, request_id), report, (tenant_id, user_id))
+    result, chunks = screen(data, ext, (user_id, request_id), report)
     tenant = (
         db.query(Tenant).filter_by(id=tenant_id, status="active").with_for_update(read=True).first()
     )
@@ -388,3 +388,25 @@ def _process(
         delete_storage_file(key)
         raise
     return version if document_id and not retry_original else doc
+
+
+def store_rescan(db, version, report, result, chunks, origin):
+    """Refresh derived search data and version status in one transaction."""
+    persist(version, report)
+    for field, value in result.items():
+        setattr(version, field, value)
+    db.query(DocumentChunk).filter_by(
+        tenant_id=version.tenant_id, version_id=version.id
+    ).delete(synchronize_session=False)
+    if version.scan_status == "safe" and origin == "member":
+        db.add_all(
+            DocumentChunk(
+                document_id=version.document_id,
+                version_id=version.id,
+                tenant_id=version.tenant_id,
+                chunk_index=c["chunk_index"],
+                page_number=c.get("page"),
+                content=c["text"],
+            )
+            for c in chunks
+        )
