@@ -6,7 +6,8 @@ from typing import Any
 
 import firebase_admin
 from firebase_admin import auth as firebase_auth
-from firebase_admin import credentials, exceptions as firebase_exceptions
+from firebase_admin import credentials
+from firebase_admin import exceptions as firebase_exceptions
 
 from app.core.config import settings
 

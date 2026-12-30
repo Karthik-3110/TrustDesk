@@ -3,16 +3,16 @@ import logging
 import secrets
 import time
 from collections import OrderedDict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from threading import Lock
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
-from fastapi import Depends, HTTPException, Request, Response, status
+from fastapi import HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.database import get_db
+from app.db.database import DB
 from app.db.models import PlatformAdmin, PlatformAdminSession
 
 logger = logging.getLogger("trustdesk.superadmin")
@@ -56,7 +56,7 @@ class _AttemptLimiter:
         now = time.monotonic()
         with self._lock:
             # Check active lockout first
-            fail_count, locked_until = self._failures.get(key, (0, 0.0))
+            _, locked_until = self._failures.get(key, (0, 0.0))
             if locked_until > now:
                 wait = max(1, int(locked_until - now))
                 raise HTTPException(
@@ -154,7 +154,7 @@ def is_superadmin_initialized(db: Session) -> bool:
 
 def cleanup_expired_sessions(db: Session) -> int:
     """Remove expired or revoked temporary sessions to keep storage clean."""
-    cutoff = datetime.now(timezone.utc)
+    cutoff = datetime.now(UTC)
     deleted = (
         db.query(PlatformAdminSession)
         .filter(
@@ -179,7 +179,7 @@ def create_superadmin_session(
     """
     cleanup_expired_sessions(db)
     raw_token = secrets.token_urlsafe(48)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires_at = now + timedelta(seconds=settings.admin_session_seconds)
 
     session = PlatformAdminSession(
@@ -198,10 +198,6 @@ def create_superadmin_session(
     return session, raw_token
 
 
-def revoke_session(db: Session, session: PlatformAdminSession) -> None:
-    session.revoked_at = datetime.now(timezone.utc)
-
-
 def revoke_session_by_raw_token(db: Session, raw_token: str | None) -> bool:
     if not raw_token or not raw_token.strip():
         return False
@@ -216,12 +212,12 @@ def revoke_session_by_raw_token(db: Session, raw_token: str | None) -> bool:
     )
     if session is None:
         return False
-    session.revoked_at = datetime.now(timezone.utc)
+    session.revoked_at = datetime.now(UTC)
     return True
 
 
 def revoke_all_superadmin_sessions(db: Session) -> int:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     updated = (
         db.query(PlatformAdminSession)
         .filter(PlatformAdminSession.revoked_at.is_(None))
@@ -241,7 +237,7 @@ def _unauthorized_admin(detail: str = "Super Admin authentication is required.")
 def require_superadmin(
     request: Request,
     response: Response,
-    db: Session = Depends(get_db),
+    db: DB,
 ) -> PlatformAdminSession:
     """
     Strictly independent temporary Super Admin authentication guard.
@@ -263,7 +259,7 @@ def require_superadmin(
     if session is None or session.revoked_at is not None:
         raise _unauthorized_admin("Super Admin session is invalid or revoked.")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if session.expires_at <= now:
         session.revoked_at = now
         db.commit()

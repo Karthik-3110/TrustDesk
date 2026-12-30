@@ -1,18 +1,18 @@
 import logging
 from dataclasses import dataclass
+from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from firebase_admin import auth as firebase_auth
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from firebase_admin.exceptions import FirebaseError
 
 from app.core.firebase import (
     FirebaseConfigError,
     FirebaseServiceUnavailableError,
     verify_firebase_id_token,
 )
-from app.db.database import get_db
+from app.db.database import DB
 from app.db.models import User
 
 logger = logging.getLogger("trustdesk.security")
@@ -40,7 +40,7 @@ def _unauthorized(detail: str) -> HTTPException:
 
 
 def get_firebase_claims(
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> FirebaseClaims:
     """Extract and independently verify the Firebase ID token from Authorization Bearer."""
     if credentials is None or credentials.scheme.lower() != "bearer":
@@ -76,7 +76,7 @@ def get_firebase_claims(
         logger.warning("Rejected invalid Firebase ID token.")
         raise _unauthorized("Invalid Firebase ID token.") from exc
     except Exception as exc:
-        logger.exception("Unexpected error during Firebase token verification.")
+        logger.error("Unexpected Firebase verification failure (%s)", type(exc).__name__)
         raise _unauthorized("Could not verify Firebase ID token.") from exc
 
     uid = decoded.get("uid") or decoded.get("sub")
@@ -108,7 +108,7 @@ def get_firebase_claims(
 
 
 def get_verified_firebase_claims(
-    claims: FirebaseClaims = Depends(get_firebase_claims),
+    claims: Annotated[FirebaseClaims, Depends(get_firebase_claims)],
 ) -> FirebaseClaims:
     """Ensure the authenticated Firebase identity has a verified email address."""
     if not claims.email_verified:
@@ -121,8 +121,8 @@ def get_verified_firebase_claims(
 
 
 def get_current_user(
-    claims: FirebaseClaims = Depends(get_verified_firebase_claims),
-    db: Session = Depends(get_db),
+    claims: Annotated[FirebaseClaims, Depends(get_verified_firebase_claims)],
+    db: DB,
 ) -> User:
     """Resolve the verified Firebase identity to an active PostgreSQL User record."""
     user = db.query(User).filter(User.firebase_uid == claims.uid).first()
@@ -145,8 +145,8 @@ def get_current_user(
 
 
 def get_optional_current_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    db: Session = Depends(get_db),
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    db: DB,
 ) -> User | None:
     """
     Resolve an optional Bearer token for public endpoints that behave differently
@@ -160,15 +160,14 @@ def get_optional_current_user(
         return None
     try:
         decoded = verify_firebase_id_token(token)
-        uid = decoded.get("uid") or decoded.get("sub")
-        email_verified = bool(decoded.get("email_verified", False))
-        if not uid or not email_verified:
-            return None
-        user = db.query(User).filter(User.firebase_uid == str(uid)).first()
-        if user is None or not user.is_active:
-            return None
-        return user
-    except SQLAlchemyError:
-        raise
-    except Exception:
+    except (FirebaseError, FirebaseConfigError, FirebaseServiceUnavailableError, ValueError):
         return None
+
+    uid = decoded.get("uid") or decoded.get("sub")
+    if not uid or not decoded.get("email_verified"):
+        return None
+    user = db.query(User).filter(User.firebase_uid == str(uid)).first()
+    return user if user and user.is_active else None
+
+
+Actor = Annotated[User, Depends(get_current_user)]
