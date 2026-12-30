@@ -15,28 +15,6 @@ from app.core.config import settings
 
 logger = logging.getLogger("trustdesk.extraction")
 
-ALLOWED_EXTENSIONS = {
-    ".pdf",
-    ".docx",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".webp",
-    ".bmp",
-    ".tiff",
-}
-
-ALLOWED_MIME_TYPES = {
-    "application/pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "image/png",
-    "image/jpeg",
-    "image/webp",
-    "image/bmp",
-    "image/tiff",
-    "application/octet-stream",
-}
-
 _ocr_lock = threading.Lock()
 _ocr_engine: RapidOCR | None = None
 
@@ -248,30 +226,26 @@ def canonical_mime(content_type):
     }.get(value, value)
 
 
-def is_supported_file(filename: str, content_type: str | None) -> bool:
-    ext = Path(filename).suffix.lower()
-    if ext not in ALLOWED_EXTENSIONS:
-        return False
-    if content_type:
-        ct = canonical_mime(content_type)
-        if ct and ct not in ALLOWED_MIME_TYPES:
-            return False
-    return True
-
-
 def extract_text_from_file(file_path: Path) -> ExtractionResult:
-    """
-    Extract text from PDF (native + scanned OCR), DOCX, or Image files.
-    Never logs raw document text.
-    """
-    ext = file_path.suffix.lower()
+    try:
+        with file_path.open("rb") as stream:
+            data = stream.read(settings.max_upload_bytes + 1)
+    except OSError as exc:
+        logger.warning("Document read failed (%s)", type(exc).__name__)
+        return ExtractionResult("failed", 0, [], error_detail="Document unavailable.")
+    if len(data) > settings.max_upload_bytes:
+        return ExtractionResult("failed", 0, [], error_detail="Document exceeds the size limit.")
+    return extract_text(data, file_path.suffix.lower())
 
+
+def extract_text(data: bytes, ext: str) -> ExtractionResult:
+    """Parse the same bytes that passed validation and malware screening."""
     if ext == ".pdf":
-        return _extract_pdf(file_path)
+        return _extract_pdf(data)
     if ext == ".docx":
-        return _extract_docx(file_path)
+        return _extract_docx(data)
     if ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}:
-        return _extract_image(file_path)
+        return _extract_image(data)
 
     return ExtractionResult(
         extraction_status="failed",
@@ -281,9 +255,9 @@ def extract_text_from_file(file_path: Path) -> ExtractionResult:
     )
 
 
-def _extract_pdf(file_path: Path) -> ExtractionResult:
+def _extract_pdf(data: bytes) -> ExtractionResult:
     try:
-        doc = pymupdf.open(str(file_path))
+        doc = pymupdf.open(stream=data, filetype="pdf")
     except Exception as exc:  # noqa: BLE001 - contain native parser and OCR errors
         logger.warning("Failed to open PDF file: %s", type(exc).__name__)
         return ExtractionResult(
@@ -396,9 +370,9 @@ def _extract_pdf(file_path: Path) -> ExtractionResult:
         doc.close()
 
 
-def _extract_docx(file_path: Path) -> ExtractionResult:
+def _extract_docx(data: bytes) -> ExtractionResult:
     try:
-        document = docx.Document(str(file_path))
+        document = docx.Document(io.BytesIO(data))
     except Exception as exc:  # noqa: BLE001 - contain native parser and OCR errors
         logger.warning("Failed to open DOCX file: %s", type(exc).__name__)
         return ExtractionResult(
@@ -435,10 +409,9 @@ def _extract_docx(file_path: Path) -> ExtractionResult:
     )
 
 
-def _extract_image(file_path: Path) -> ExtractionResult:
+def _extract_image(data: bytes) -> ExtractionResult:
     try:
-        raw_bytes = file_path.read_bytes()
-        with Image.open(io.BytesIO(raw_bytes)) as img:
+        with Image.open(io.BytesIO(data)) as img:
             img.verify()
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         logger.warning("Image validation failed: %s", type(exc).__name__)
@@ -451,7 +424,7 @@ def _extract_image(file_path: Path) -> ExtractionResult:
     try:
         scores = []
         readings = []
-        text = _run_ocr_on_image_bytes(raw_bytes, scores, readings)
+        text = _run_ocr_on_image_bytes(data, scores, readings)
     except Exception as exc:  # noqa: BLE001 - contain native parser and OCR errors
         logger.warning("Unexpected OCR failure: %s", type(exc).__name__)
         return ExtractionResult(

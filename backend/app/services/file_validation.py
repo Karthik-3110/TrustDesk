@@ -52,8 +52,7 @@ def validate_upload(upload):
         allowed.update(("application/zip", "application/x-zip-compressed"))
     if declared not in allowed:
         raise HTTPException(415, "The declared file type does not match the extension.")
-    detect(data, ext)
-    return name, ext, data
+    return name, ext, data, detect(data, ext)
 
 
 @lru_cache(maxsize=1)
