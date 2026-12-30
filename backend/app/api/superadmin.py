@@ -1,11 +1,11 @@
 import logging
 import secrets
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.superadmin import (
@@ -20,7 +20,7 @@ from app.core.superadmin import (
     validate_superadmin_password,
     verify_password,
 )
-from app.db.database import get_db
+from app.db.database import DB
 from app.db.models import PlatformAdmin, PlatformAdminSession
 from app.services.audit_service import record_audit_event
 
@@ -61,7 +61,7 @@ class SuperAdminSessionCheckResponse(BaseModel):
 @router.get("/status", response_model=SuperAdminStatusResponse)
 def superadmin_status(
     response: Response,
-    db: Session = Depends(get_db),
+    db: DB,
 ) -> SuperAdminStatusResponse:
     """Expose only the minimum initialization state required by /superadmin."""
     response.headers["Cache-Control"] = "no-store"
@@ -81,7 +81,7 @@ def superadmin_setup(
     payload: SuperAdminSetupRequest,
     request: Request,
     response: Response,
-    db: Session = Depends(get_db),
+    db: DB,
 ) -> SuperAdminSessionIssuedResponse:
     """
     One-time atomic initialization of the singleton Super Admin account.
@@ -129,7 +129,7 @@ def superadmin_setup(
 
     validate_superadmin_password(payload.password)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     admin = PlatformAdmin(
         id=1,
         password_hash=hash_password(payload.password),
@@ -175,7 +175,7 @@ def superadmin_login(
     payload: SuperAdminLoginRequest,
     request: Request,
     response: Response,
-    db: Session = Depends(get_db),
+    db: DB,
 ) -> SuperAdminSessionIssuedResponse:
     """Authenticate using the independent Super Admin password and issue a temporary token."""
     response.headers["Cache-Control"] = "no-store"
@@ -201,7 +201,7 @@ def superadmin_login(
         )
 
     attempt_limiter.record_success(key)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     admin.last_login_at = now
     session, raw_token = create_superadmin_session(
         db, request=request, response=response
@@ -229,7 +229,7 @@ def superadmin_login(
 def superadmin_logout(
     request: Request,
     response: Response,
-    db: Session = Depends(get_db),
+    db: DB,
 ):
     """Best-effort immediate server-side revocation for temporary Super Admin session."""
     response.headers["Cache-Control"] = "no-store"
@@ -252,7 +252,7 @@ def superadmin_logout(
 @router.get("/session", response_model=SuperAdminSessionCheckResponse)
 def superadmin_get_session(
     response: Response,
-    session: PlatformAdminSession = Depends(require_superadmin),
+    session: Annotated[PlatformAdminSession, Depends(require_superadmin)],
 ) -> SuperAdminSessionCheckResponse:
     """Validate the current temporary in-memory token."""
     response.headers["Cache-Control"] = "no-store"

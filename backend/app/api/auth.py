@@ -1,15 +1,16 @@
 from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.core.security import (
+    Actor,
     FirebaseClaims,
-    get_current_user,
     get_verified_firebase_claims,
 )
-from app.db.database import get_db
+from app.db.database import DB
 from app.db.models import User
 from app.services.auth_service import sync_user_from_firebase
 
@@ -60,8 +61,8 @@ def _serialize_profile(
 
 @router.post("/session", response_model=UserProfileResponse)
 def establish_session(
-    claims: FirebaseClaims = Depends(get_verified_firebase_claims),
-    db: Session = Depends(get_db),
+    claims: Annotated[FirebaseClaims, Depends(get_verified_firebase_claims)],
+    db: DB,
 ) -> UserProfileResponse:
     """
     Verify the Firebase ID token and synchronize the user with PostgreSQL.
@@ -73,9 +74,9 @@ def establish_session(
 
 @router.get("/me", response_model=UserProfileResponse)
 def get_me(
-    claims: FirebaseClaims = Depends(get_verified_firebase_claims),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    claims: Annotated[FirebaseClaims, Depends(get_verified_firebase_claims)],
+    current_user: Actor,
+    db: DB,
 ) -> UserProfileResponse:
     """Return the currently authenticated and synchronized user's profile."""
     return _serialize_profile(current_user, claims, db)
@@ -84,9 +85,9 @@ def get_me(
 @router.patch("/me", response_model=UserProfileResponse)
 def update_me(
     payload: UserProfileUpdateRequest,
-    claims: FirebaseClaims = Depends(get_verified_firebase_claims),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    claims: Annotated[FirebaseClaims, Depends(get_verified_firebase_claims)],
+    current_user: Actor,
+    db: DB,
 ) -> UserProfileResponse:
     """Update supported profile fields (full_name only) for the authenticated user."""
     if current_user.full_name != payload.full_name:
