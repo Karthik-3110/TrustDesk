@@ -3,18 +3,14 @@ from contextlib import asynccontextmanager
 
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-
-from fastapi import FastAPI, Depends, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
 
-from app.api import trust, workspace, exchange, security_reports
-from app.api.submissions import router as submissions_router
-from app.api.superadmin import router as superadmin_router
+from app.api import exchange, security_reports, trust, workspace
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.documents import profile_router as org_public_profile_router
@@ -23,11 +19,12 @@ from app.api.invitations import router as invitations_router
 from app.api.onboarding import router as onboarding_router
 from app.api.organizations import router as organizations_router
 from app.api.public import router as public_router
+from app.api.submissions import router as submissions_router
+from app.api.superadmin import router as superadmin_router
 from app.core.config import settings
 from app.core.request_controls import RequestControls
+from app.db.database import DB, engine
 from app.db.errors import database_error
-from app.db.database import engine
-from app.db.database import get_db
 from app.services.sentinel_service import sentinel_service
 
 logger = logging.getLogger("trustdesk.db")
@@ -113,7 +110,7 @@ def health_check():
 
 
 @app.get("/health/database")
-def database_health(db: Session = Depends(get_db)):
+def database_health(db: DB):
 
     vector = db.scalar(text("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='vector')"))
     if not schema_current(db.connection()) or not vector:
@@ -122,7 +119,7 @@ def database_health(db: Session = Depends(get_db)):
 
 
 @app.get("/health/ready")
-def readiness(db: Session = Depends(get_db)):
+def readiness(db: DB):
     database_health(db)
     if not sentinel_service.is_loaded:
         raise HTTPException(503, "Screening is unavailable.")
