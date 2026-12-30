@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from fastapi import HTTPException
 from sqlalchemy import update
 
+from app.core.config import settings
 from app.db.models import Attachment, AuditLog, Submission
 from app.services.document_classifier import classifier, current, match
 from app.services.document_evidence import suggestions
@@ -30,7 +31,7 @@ def eligible(file):
     return (
         file.current
         and file.security in ("SAFE", "CLEARED")
-        and report.get("security_status") == "CLEARED"
+        and report.get("security_status") in ("SAFE", "CLEARED")
         and report.get("malware", {}).get("status") == "CLEAN"
         and report.get("extraction") == "completed"
         and report.get("validation") == "VALID"
@@ -142,14 +143,22 @@ def recompute(db, file, expected):
     path = resolve_storage_path(file.storage_key)
     digest = file.checksum_sha256
     db.rollback()
-    if not path or not digest or compute_sha256(path.read_bytes()) != digest:
+    if (
+        not path
+        or not digest
+        or path.stat().st_size > settings.max_upload_bytes
+        or compute_sha256(path.read_bytes()) != digest
+    ):
         raise HTTPException(409, "File integrity could not be verified.")
     with _workers:
         with _extraction:
             extracted = extract_text_from_file(path)
-        if extracted.extraction_status != "completed":
+        if (
+            extracted.extraction_status != "completed"
+            or len(extracted.pages) != extracted.page_count
+        ):
             raise HTTPException(409, "Unable to read this document.")
-        text = "\n".join(page["text"] for page in extracted.pages)
+        text = extracted.classification_text()
         if len(text) > 1_000_000:
             raise HTTPException(409, "Document exceeds the analysis limit.")
         with _inference:
@@ -157,7 +166,7 @@ def recompute(db, file, expected):
                 text,
                 expected,
                 pages=extracted.page_count,
-                quality=extracted.metadata()["extraction_quality"],
+                quality=extracted.classification_quality(),
                 ocr=extracted.ocr or path.suffix.lower() not in (".pdf", ".docx"),
             )
         if result["decision_source"] == "UNAVAILABLE":
