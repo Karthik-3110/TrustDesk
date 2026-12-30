@@ -75,66 +75,14 @@ class Settings:
         self.clamav_host = os.getenv("CLAMAV_HOST", "127.0.0.1")
         self.clamav_port = int(os.getenv("CLAMAV_PORT", "3310"))
         self.clamav_timeout_seconds = int(os.getenv("CLAMAV_TIMEOUT_SECONDS", "60"))
-        self.pii_detection_enabled = os.getenv("PII_DETECTION_ENABLED", "true").lower() == "true"
-        self.pii_language = os.getenv("PII_LANGUAGE", "en")
-        self.document_scan_cache_enabled = os.getenv("DOCUMENT_SCAN_CACHE_ENABLED", "true").lower() == "true"
-        self.document_scan_cache_ttl_hours = int(os.getenv("DOCUMENT_SCAN_CACHE_TTL_HOURS", "24"))
         # Sentinel ML configuration
-        raw_model_path = os.getenv("SENTINEL_MODEL_PATH")
-        if raw_model_path and raw_model_path.strip():
-            candidate = Path(raw_model_path.strip())
-            self.sentinel_model_path: Path = (
-                candidate if candidate.is_absolute() else (BACKEND_DIR / candidate).resolve()
-            )
-        else:
-            self.sentinel_model_path = (
-                PROJECT_ROOT / "ml" / "sentinel_english_model.pkl"
-            ).resolve()
-
-        self.sentinel_model_version: str = os.getenv(
-            "SENTINEL_MODEL_VERSION", "sentinel_english_v1"
-        )
-        self.sentinel_threshold: float = float(
-            os.getenv("SENTINEL_THRESHOLD", "0.60")
-        )
-        self.sentinel_review_threshold: float = float(
-            os.getenv("SENTINEL_REVIEW_THRESHOLD", "0.50")
-        )
-
-        # Sentinel V2 (DistilBERT) configuration
-        self.sentinel_active_version: str = (
-            os.getenv("SENTINEL_ACTIVE_VERSION", "v2").strip().lower()
-        )
-        if self.sentinel_active_version not in {"v1","v2"}:
-            raise RuntimeError("SENTINEL_ACTIVE_VERSION must be v1 or v2.")
-        raw_v2_dir = os.getenv("SENTINEL_V2_MODEL_DIR")
-        if raw_v2_dir and raw_v2_dir.strip():
-            v2_candidate = Path(raw_v2_dir.strip())
-            self.sentinel_v2_model_dir: Path = (
-                v2_candidate
-                if v2_candidate.is_absolute()
-                else (BACKEND_DIR / v2_candidate).resolve()
-            )
-        else:
-            self.sentinel_v2_model_dir = (
-                PROJECT_ROOT / "ml" / "sentinel_v2_improved_distilbert"
-            ).resolve()
-
-        self.sentinel_v2_model_version: str = os.getenv(
-            "SENTINEL_V2_MODEL_VERSION", "sentinel_distilbert_v2_1"
-        )
-        self.sentinel_v2_max_length: int = int(
-            os.getenv("SENTINEL_V2_MAX_LENGTH", "256")
-        )
-        self.sentinel_v2_threshold: float = float(
-            os.getenv("SENTINEL_V2_THRESHOLD", str(self.sentinel_threshold))
-        )
-        self.sentinel_v2_review_threshold: float = float(
-            os.getenv(
-                "SENTINEL_V2_REVIEW_THRESHOLD",
-                str(self.sentinel_review_threshold),
-            )
-        )
+        self.sentinel_model_path = (PROJECT_ROOT / os.getenv(
+            "SENTINEL_MODEL_PATH", "ml/sentinel_distilbert_v3_1"
+        )).resolve()
+        self.sentinel_device = os.getenv("SENTINEL_DEVICE", "auto").lower()
+        self.sentinel_batch_size = int(os.getenv("SENTINEL_BATCH_SIZE", "8"))
+        if self.sentinel_device not in {"auto", "cuda", "cpu"} or not 1 <= self.sentinel_batch_size <= 32:
+            raise ValueError("Expected Sentinel device auto/cpu/cuda and batch size 1-32.")
         self.max_upload_bytes: int = int(
             os.getenv("MAX_UPLOAD_BYTES", str(15 * 1024 * 1024))
         )
