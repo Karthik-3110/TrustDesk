@@ -1,15 +1,14 @@
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user
-from app.db.database import get_db
-from app.db.models import OrganizationRequest, Tenant, User
-from app.services import onboarding_service, trust
-from app.db.models import Evidence
+from app.core.security import Actor
+from app.db.database import DB
+from app.db.models import Evidence, OrganizationRequest, Tenant
+from app.services import onboarding_service, organization_service, trust
 
 router = APIRouter(prefix="/api/organization-requests", tags=["onboarding"])
 
@@ -54,14 +53,7 @@ class OrganizationRequestCreate(BaseModel):
     @field_validator("website")
     @classmethod
     def check_website(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
-        cleaned = v.strip()
-        if not cleaned:
-            return None
-        if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
-            raise ValueError("Website must start with http:// or https://.")
-        return cleaned
+        return organization_service.validate_optional_url(v)
 
     @field_validator("designation")
     @classmethod
@@ -129,7 +121,7 @@ def serialize_org_request(
         if admin
         else [{k: v for k, v in h.items() if k != "note"} for h in req.history],
         evidence=[
-            dict(id=str(e.id), name=e.name, scan=e.scan, retryable=e.processing_status in ("FAILED", "PENDING"), action=(e.security_report or {}).get("action"))
+            {"id": str(e.id), "name": e.name, "scan": e.scan, "retryable": e.processing_status in ("FAILED", "PENDING"), "action": (e.security_report or {}).get("action")}
             for e in db.query(Evidence).filter_by(request_id=req.id)
         ],
         warnings=trust.flags(db, req)
@@ -174,8 +166,8 @@ def serialize_requests(rows, db, admin=False):
 )
 def submit_request_endpoint(
     payload: OrganizationRequestCreate,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    current_user: Actor,
+    db: DB,
 ) -> OrganizationRequestResponse:
     req = onboarding_service.submit_organization_request(
         db,
@@ -197,8 +189,8 @@ def submit_request_endpoint(
 @router.get("/my", response_model=list[OrganizationRequestResponse])
 @router.get("/mine", response_model=list[OrganizationRequestResponse])
 def list_my_requests_endpoint(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    current_user: Actor,
+    db: DB,
 ) -> list[OrganizationRequestResponse]:
     rows = onboarding_service.list_my_requests(db, user_id=current_user.id)
     return serialize_requests(rows, db)
@@ -207,8 +199,8 @@ def list_my_requests_endpoint(
 @router.get("/{request_id}", response_model=OrganizationRequestResponse)
 def get_my_request_endpoint(
     request_id: UUID,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    current_user: Actor,
+    db: DB,
 ) -> OrganizationRequestResponse:
     req = onboarding_service.get_my_request(
         db, request_id=request_id, user_id=current_user.id

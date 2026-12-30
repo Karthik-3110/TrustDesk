@@ -4,18 +4,16 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user
+from app.core.security import Actor
 from app.core.superadmin import require_superadmin
-from app.db.database import get_db
+from app.db.database import DB
 from app.db.models import (
     Challenge,
     Evidence,
     Membership,
     PlatformSettings,
     Tenant,
-    User,
 )
 from app.db.models import OrganizationRequest as Application
 from app.services import screening_service as screening
@@ -29,8 +27,6 @@ admin = APIRouter(
     dependencies=[Depends(require_superadmin)],
     tags=["verification"],
 )
-DB = Annotated[Session, Depends(get_db)]
-Actor = Annotated[User, Depends(get_current_user)]
 
 
 def locked(db, id, user=None):
@@ -194,11 +190,11 @@ def upload(id: UUID, file: UploadFile, user: Actor, db: DB):
         r.stage in {"ready", "email_pending", "domain_pending"},
         "Begin verification before uploading.",
     )
-    name, ext, data = screening.validate_upload(file)
+    name, ext, data, detected_mime = screening.validate_upload(file)
     uid = user.id
     db.rollback()
     report = {"purpose": "verification"}
-    result, _ = screening.screen(data, ext, (uid, id), report)
+    result, _ = screening.screen(data, ext, (uid, id), report, detected_mime=detected_mime)
     r = locked(db, id, user)
     t.require(r.stage in {"ready", "email_pending", "domain_pending"})
     scan = result["scan_status"]
