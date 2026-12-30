@@ -3,10 +3,9 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import Integer, String, cast, func, literal, or_, select, union_all
+from sqlalchemy import case, Integer, String, cast, func, literal, or_, select, union_all
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.superadmin import require_superadmin
 from app.core.tenant import PERMISSIONS, OrganizationAccess, permitted
 from app.db.database import get_db
@@ -18,10 +17,10 @@ from app.db.models import (
     Evidence,
     Submission,
 )
-from app.services import malware, privacy
+from app.services import malware
 from app.services.document_classifier import classifier
+from app.services.risk_engine import report_view
 from app.services.sentinel_service import sentinel_service
-from app.services.sentinel_v2_service import sentinel_v2_service
 
 router = APIRouter(prefix="/api", tags=["Sentinel"])
 
@@ -35,7 +34,6 @@ def rows(access=None):
             model.processing_status.label("state"),
             model.screened_at.label("at"),
             report["classification"]["final_detected_type"].astext.label("category"),
-            report["privacy"]["status"].astext.label("privacy"),
             report["duplicate"].astext.label("duplicate"),
             cast(report["duration_ms"].astext, Integer).label("ms"),
             report["security_status"].astext.label("security"),
@@ -60,6 +58,9 @@ def rows(access=None):
             v.security_report.label("report"),
             v.file_size_bytes.label("size"),
             v.uploaded_at.label("created"),
+            case((Document.origin == "member", Document.intended_visibility), else_="private").label("requested_visibility"),
+            case((v.is_current_published, Document.visibility), else_="internal").label("visibility"),
+            case((Document.current_version_id == v.id, Document.publication_status), else_="unpublished").label("publication_status"),
         )
         .join(Document, Document.id == v.document_id)
         .where(
@@ -83,6 +84,7 @@ def rows(access=None):
             a.security_report,
             a.size,
             a.created_at,
+            literal("private"), literal("private"), literal("submission"),
         )
         .join(Submission, Submission.id == a.submission_id)
         .join(DocumentRequest, DocumentRequest.id == Submission.request_id)
@@ -103,13 +105,12 @@ def metrics(db, c):
             select(
                 count.filter(c.at.is_not(None)).label("screened"),
                 count.filter(c.at.is_(None)).label("unscanned"),
-                count.filter(c.security == "CLEARED").label("cleared"),
+                count.filter(c.security.in_(["SAFE","CLEARED"])).label("cleared"),
                 count.filter(
                     c.decision.in_(
                         [
                             "MANUAL_SECURITY_REVIEW",
                             "RESTRICTED_SECURITY_REVIEW",
-                            "PRIVACY_REVIEW",
                             "BUSINESS_REVIEW",
                             "CLASSIFICATION_REVIEW",
                         ]
@@ -118,7 +119,6 @@ def metrics(db, c):
                 count.filter(c.prompt == "suspicious").label("suspicious"),
                 count.filter(c.decision == "QUARANTINE").label("malware"),
                 count.filter(c["match"] == "MISMATCH").label("mismatches"),
-                count.filter(c.privacy.in_(["SENSITIVE", "REVIEW"])).label("privacy"),
                 count.filter(c.duplicate != "NONE").label("duplicates"),
                 count.filter(c.state == "FAILED").label("failed"),
                 count.filter(c.state == "PENDING").label("pending"),
@@ -184,20 +184,18 @@ def overview(
     return {
         "metrics": stats,
         "charts": charts,
-        "items": [dict(x) for x in items[:12]],
+        "items": [dict(x, report=report_view(x.report, access)) for x in items[:12]],
         "more": len(items) > 12,
     }
 
 
 @router.get("/superadmin/security/health", dependencies=[Depends(require_superadmin)])
 def health(db: Annotated[Session, Depends(get_db)]):
-    active = sentinel_v2_service if settings.sentinel_active_version == "v2" else sentinel_service
     stats = metrics(db, rows().c)
     return {
-        "sentinel": active.is_loaded,
+        "sentinel": sentinel_service.is_loaded,
         "classifier": classifier.model is not None,
         "clamav": malware.health(),
-        "presidio": privacy.engine is not None,
         "metrics": stats,
         "incidents": stats["malware"] + stats["suspicious"],
     }
