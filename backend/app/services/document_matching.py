@@ -157,6 +157,7 @@ def recompute(db, file, expected):
                 text,
                 expected,
                 pages=extracted.page_count,
+                quality=extracted.metadata()["extraction_quality"],
                 ocr=extracted.ocr or path.suffix.lower() not in (".pdf", ".docx"),
             )
         if result["decision_source"] == "UNAVAILABLE":
