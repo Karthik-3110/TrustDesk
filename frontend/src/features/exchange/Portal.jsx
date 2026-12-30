@@ -786,9 +786,7 @@ function Submission({ staff }) {
                     act={act}
                   >
                     {x.refresh_type &&
-                      !['APPROVED', 'REJECTED', 'WITHDRAWN'].includes(
-                        s.status,
-                      ) && (
+                      (staff && s.status === 'APPROVED' || !['APPROVED', 'REJECTED', 'WITHDRAWN'].includes(s.status)) && (
                         <button
                           type="button"
                           className="btn"
@@ -805,14 +803,14 @@ function Submission({ staff }) {
                             )
                           }
                         >
-                          Refresh document type
+                          Re-identify document
                         </button>
                       )}
                     {staff &&
                       s.reviewers &&
                       x.current &&
                       x.locked &&
-                      (!x.report ||
+                      (!x.report || x.report.sentinel?.model_version !== 'sentinel_distilbert_v3_1' ||
                         ['PENDING', 'FAILED'].includes(
                           x.report.processing_status,
                         )) &&
