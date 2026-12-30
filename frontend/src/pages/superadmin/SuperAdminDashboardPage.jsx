@@ -450,7 +450,6 @@ export function SuperAdminDashboardPage() {
                   {Object.entries({
                     Sentinel: overview.health.sentinel,
                     'Experiment A': overview.health.classifier,
-                    Presidio: overview.health.presidio,
                     ClamAV: overview.health.clamav.available,
                     'Signature database': overview.health.clamav.ready,
                   }).map(([k, v]) => (
