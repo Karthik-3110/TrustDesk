@@ -1,3 +1,4 @@
+import { categoriesByType } from './documentTypes'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useOrganization } from '../../hooks/useOrganization'
@@ -14,17 +15,7 @@ import {
   Loading,
   useTask,
 } from './Shared'
-export const categoriesByType = {
-  RESUME: 'Resume',
-  MARKSHEET: 'Marksheet / Academic transcript',
-  CERTIFICATE: 'Certificate',
-  OFFER_LETTER: 'Offer letter',
-  COVER_LETTER: 'Cover letter',
-  INVOICE: 'Invoice',
-  POLICY: 'Policy',
-  OTHER: 'Other',
-  ANY_TYPE: 'Any type (no restriction)',
-}
+
 function suggest(name, aliases) {
   const normalized =
     ' ' +

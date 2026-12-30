@@ -47,7 +47,7 @@ export function DocumentUploadQueue({
     )
   }
   function remove(id) {
-    cancelled.current.add(id)
+    if (active.current) cancelled.current.add(id)
     setQueue((rows) => rows.filter((row) => row.id !== id))
   }
   function add(files) {
@@ -161,6 +161,7 @@ export function DocumentUploadQueue({
       })
     } finally {
       done = true
+      controller.abort()
       clearTimeout(timer)
       uploads.current.delete(controller)
     }
@@ -192,6 +193,7 @@ export function DocumentUploadQueue({
         ),
       )
     } finally {
+      cancelled.current.clear()
       if (active.current) onComplete?.()
       active.current = false
       setBusy(false)
