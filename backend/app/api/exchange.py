@@ -27,18 +27,18 @@ from pydantic import (
     model_validator,
 )
 from sqlalchemy import case, func, or_, select
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import aliased
 
 from app.api import exchange_responses as views
 from app.core.config import settings
-from app.core.security import get_current_user, get_optional_current_user
+from app.core.security import Actor, get_optional_current_user
 from app.core.tenant import (
     PERMISSIONS,
     OrganizationAccess,
     permitted,
     require_organization_membership,
 )
-from app.db.database import SessionLocal, get_db
+from app.db.database import DB, SessionLocal
 from app.db.models import Attachment as File
 from app.db.models import DocumentRequest as R
 from app.db.models import (
@@ -71,8 +71,6 @@ from app.services.trust import send_mail
 
 router = APIRouter(prefix="/api/exchange", tags=["Document exchange"])
 ORG = "/organizations/{organization_id}"
-DB = Annotated[Session, Depends(get_db)]
-Actor = Annotated[User, Depends(get_current_user)]
 Page = Annotated[int, Query(ge=1, le=1000000)]
 SIZE = 12
 PENDING = ("SUBMITTED", "UNDER_REVIEW", "RESUBMITTED")
@@ -863,14 +861,15 @@ def upload(
 ):
     r, s = applicant(db, user, sid)
     req, target = upload_target(db, r, s, requirement, replace, version)
-    name, ext, data = validate_upload(file)
+    name, ext, data, detected_mime = validate_upload(file)
     check(ext[1:] in req["formats"], "Format not allowed for this requirement.", 415)
     check(
         len(data) <= req["mb"] * MB, "File exceeds this requirement's size limit.", 413
     )
+    checksum = compute_sha256(data)
     if target:
         check(
-            target.checksum_sha256 != compute_sha256(data),
+            target.checksum_sha256 != checksum,
             "This file is identical to the current version. Please select a different file if you want to replace it.",
         )
     uid, tid = user.id, r.tenant_id
@@ -878,7 +877,7 @@ def upload(
     key = None
     try:
         report = {"purpose": "external", "expected_type": req.get("expected_type")}
-        scan, _ = screen(data, ext, (uid, progress), report)
+        scan, _ = screen(data, ext, (uid, progress), report, detected_mime=detected_mime, checksum=checksum)
         scan.pop("suspicious_chunks", None)
         security = exchange_status(scan, report)
         r, s = applicant(db, user, sid, True)
