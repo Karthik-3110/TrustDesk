@@ -13,7 +13,7 @@ if (
 ):
     raise SystemExit("Local Firebase emulator and isolated test database required.")
 assert get_firebase_app().project_id == "demo-trustdesk"
-for role in ("admin", "member"):
+for role in ("admin", "member", "reviewer"):
     uid = "e2e-" + role
     try:
         auth.create_user(
@@ -36,7 +36,7 @@ for name in ("policy", "internal", "cancel"):
         )
         (folder / (name + ".pdf")).write_bytes(file.tobytes())
 
-# Isolated organization for the two-account request exchange browser test.
+# Isolated organization for the three-account request exchange browser test.
 from app.db.database import SessionLocal
 from app.db.models import Tenant, User, Membership
 
@@ -51,7 +51,8 @@ with SessionLocal.begin() as db:
         )
         db.add(owner)
         db.flush()
-    if not db.query(Tenant).filter_by(slug="qa-exchange").first():
+    tenant = db.query(Tenant).filter_by(slug="qa-exchange").first()
+    if not tenant:
         tenant = Tenant(
             name="Exchange QA",
             slug="qa-exchange",
@@ -66,3 +67,16 @@ with SessionLocal.begin() as db:
         db.add(tenant)
         db.flush()
         db.add(Membership(tenant_id=tenant.id, user_id=owner.id, role="owner"))
+
+    reviewer = db.query(User).filter_by(firebase_uid="e2e-reviewer").first()
+    if not reviewer:
+        reviewer = User(
+            firebase_uid="e2e-reviewer",
+            email="reviewer@example.test",
+            full_name="Browser reviewer",
+            email_verified=True,
+        )
+        db.add(reviewer)
+        db.flush()
+    if not db.query(Membership).filter_by(tenant_id=tenant.id, user_id=reviewer.id).first():
+        db.add(Membership(tenant_id=tenant.id, user_id=reviewer.id, role="reviewer"))
