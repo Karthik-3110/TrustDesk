@@ -17,9 +17,9 @@ def test_verification_and_tenant_boundaries(monkeypatch):
     seed = "td" + secrets.token_hex(6)
 
     def identity(token):
-        return dict(
-            uid=seed + token, email=seed + token + "@example.com", name=token, email_verified=True
-        )
+        return {
+            "uid": seed + token, "email": seed + token + "@example.com", "name": token, "email_verified": True
+        }
 
     api = TestClient(app)
     owner, member, other = [{"Authorization": "Bearer " + x} for x in ["owner", "member", "other"]]
@@ -33,35 +33,35 @@ def test_verification_and_tenant_boundaries(monkeypatch):
         with SessionLocal() as db:
             initialized = db.get(PlatformAdmin, 1)
         login = (
-            api.post("/api/superadmin/login", json=dict(password=password))
+            api.post("/api/superadmin/login", json={"password": password})
             if initialized
             else api.post(
                 "/api/superadmin/setup",
-                json=dict(password=password, confirm_password=password, setup_key=seed),
+                json={"password": password, "confirm_password": password, "setup_key": seed},
             )
         )
         assert login.is_success, login.text
         admin = {"X-SuperAdmin-Token": login.json()["session_token"]}
         assert api.get("/api/admin/reports", headers=owner).status_code in [401, 403]
-        fields = dict(
-            display_name=seed,
-            legal_name=seed,
-            organization_type="LLP",
-            industry="Tech",
-            country="India",
-            description="Training",
-            address="Office",
-            domain=seed + ".com",
-            email="a@" + seed + ".com",
-            contact_email="b@" + seed + ".com",
-            applicant="A",
-            designation="Partner",
-            relationship="Partner",
-            identifier_type="LLPIN",
-            identifier="".join(secrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ") for _ in range(3))
+        fields = {
+            "display_name": seed,
+            "legal_name": seed,
+            "organization_type": "LLP",
+            "industry": "Tech",
+            "country": "India",
+            "description": "Training",
+            "address": "Office",
+            "domain": seed + ".com",
+            "email": "a@" + seed + ".com",
+            "contact_email": "b@" + seed + ".com",
+            "applicant": "A",
+            "designation": "Partner",
+            "relationship": "Partner",
+            "identifier_type": "LLPIN",
+            "identifier": "".join(secrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ") for _ in range(3))
             + "-"
             + str(secrets.randbelow(10000)).zfill(4),
-        )
+        }
 
         def post(url, data=None, h=owner, status=200):
             res = api.post(url, json=data, headers=h)
@@ -83,11 +83,11 @@ def test_verification_and_tenant_boundaries(monkeypatch):
             c.expires_at = now() - timedelta(seconds=1)
             c.created_at = now() - timedelta(minutes=2)
             db.commit()
-        post(path + "/email/verify", dict(code=code), status=409)
+        post(path + "/email/verify", {"code": code}, status=409)
         post(path + "/email/issue")
         code = smtp.call_args.args[1]
-        post(path + "/email/verify", dict(code=code))
-        post(path + "/email/verify", dict(code=code), status=409)
+        post(path + "/email/verify", {"code": code})
+        post(path + "/email/verify", {"code": code}, status=409)
         assert len(code) == 4
         post(path + "/domain/issue", status=409)
         post(path + "/submit")
@@ -97,15 +97,15 @@ def test_verification_and_tenant_boundaries(monkeypatch):
         assert api.get(base + "/overview", headers=owner).is_success
         assert api.get(base + "/documents", headers=other).status_code == 403
         inv = post(
-            base + "/invitations", dict(invited_email=users[1]["email"], role="admin"), status=201
+            base + "/invitations", {"invited_email": users[1]["email"], "role": "admin"}, status=201
         )
         accept = "/api/me/invitations/" + inv["id"] + "/accept"
         post(accept, {}, other, 403)
         post(accept, {}, member)
-        post(base + "/invitations", dict(invited_email=users[2]["email"], role="admin"), member, 403)
+        post(base + "/invitations", {"invited_email": users[2]["email"], "role": "admin"}, member, 403)
         post(base + "/leave", {}, owner, 409)
         invitation = post(
-            base + "/invitations", dict(invited_email=users[2]["email"], role="publisher"), member, 201
+            base + "/invitations", {"invited_email": users[2]["email"], "role": "publisher"}, member, 201
         )
         post(base + "/invitations/" + invitation["id"] + "/resend", {}, member)
         post("/api/me/invitations/" + invitation["id"] + "/accept", {}, other)
@@ -126,7 +126,7 @@ def test_verification_and_tenant_boundaries(monkeypatch):
         assert api.get("/api/public/organizations/" + seed).is_success
         post(
             "/api/public/organizations/" + seed + "/reports",
-            dict(kind="impersonation", message="Please investigate"),
+            {"kind": "impersonation", "message": "Please investigate"},
             other,
         )
         assert api.get("/api/admin/reports", headers=admin).json()[0]["organization"] == org
@@ -152,9 +152,9 @@ def test_evidence_privacy_and_resubmission(monkeypatch):
     name = "case" + secrets.token_hex(10)
 
     def identity(token):
-        return dict(
-            uid=name + token, email=name + token + "@example.org", name=token, email_verified=True
-        )
+        return {
+            "uid": name + token, "email": name + token + "@example.org", "name": token, "email_verified": True
+        }
 
     monkeypatch.setattr("app.core.security.verify_firebase_id_token", identity)
     user = {"Authorization": "Bearer user"}
@@ -163,23 +163,23 @@ def test_evidence_privacy_and_resubmission(monkeypatch):
         admin = admin_headers(client)
         for h in (user, other):
             assert client.post("/api/auth/session", headers=h).is_success
-        fields = dict(
-            display_name=name,
-            legal_name=name,
-            organization_type="Startup",
-            industry="Tech",
-            country="IN",
-            description="Training",
-            address="Office",
-            domain="gmail.com",
-            email=name + "@gmail.com",
-            contact_email=name + "@gmail.com",
-            applicant="A",
-            designation="CEO",
-            relationship="Director",
-            identifier_type="Other",
-            identifier=name,
-        )
+        fields = {
+            "display_name": name,
+            "legal_name": name,
+            "organization_type": "Startup",
+            "industry": "Tech",
+            "country": "IN",
+            "description": "Training",
+            "address": "Office",
+            "domain": "gmail.com",
+            "email": name + "@gmail.com",
+            "contact_email": name + "@gmail.com",
+            "applicant": "A",
+            "designation": "CEO",
+            "relationship": "Director",
+            "identifier_type": "Other",
+            "identifier": name,
+        }
         rid = client.post("/api/applications", headers=user, json={"fields": fields}).json()["id"]
         path = "/api/applications/" + rid
         assert client.post(path + "/begin", headers=user).is_success
@@ -248,9 +248,9 @@ def test_duplicate_detection_and_legacy_visibility():
                 purpose="test",
                 stage="approved",
                 status="approved",
-                application=dict(
-                    country="IN", legal_name="Acme", identifier="AAA-1234", domain="example.com"
-                ),
+                application={
+                    "country": "IN", "legal_name": "Acme", "identifier": "AAA-1234", "domain": "example.com"
+                },
             )
             db.add(row)
             db.flush()

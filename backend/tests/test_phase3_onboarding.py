@@ -1,4 +1,3 @@
-from trust_helpers import admin_headers, ready
 import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -6,6 +5,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from trust_helpers import admin_headers, create_verified_user, ready
 
 from app.db.database import SessionLocal
 from app.db.models import (
@@ -18,23 +18,6 @@ from app.db.models import (
 from app.main import app
 
 client = TestClient(app)
-
-
-def _create_verified_user(prefix: str) -> dict:
-    uid = f"test_p3_{prefix}_{uuid.uuid4().hex[:10]}"
-    claims = {
-        "uid": uid,
-        "email": f"{uid}@example.com",
-        "email_verified": True,
-        "name": f"P3 {prefix.upper()}",
-    }
-    with patch("app.core.security.verify_firebase_id_token", return_value=claims):
-        res = client.post(
-            "/api/auth/session",
-            headers={"Authorization": f"Bearer token-{uid}"},
-        )
-        assert res.status_code == 200, res.text
-        return res.json()
 
 
 def _cleanup(
@@ -109,10 +92,10 @@ def _cleanup(
 
 
 def test_admin_controlled_onboarding_and_member_management():
-    requester = _create_verified_user("requester")
-    admin_user = _create_verified_user("admin")
-    member_user = _create_verified_user("member")
-    outsider = _create_verified_user("outsider")
+    requester = create_verified_user(client, "requester")
+    admin_user = create_verified_user(client, "admin")
+    member_user = create_verified_user(client, "member")
+    outsider = create_verified_user(client, "outsider")
 
     created_requests: list[str] = []
     created_tenants: list[str] = []
@@ -342,8 +325,8 @@ def test_admin_controlled_onboarding_and_member_management():
 
 
 def test_concurrent_admin_approvals_never_duplicate_o_or_t_ids():
-    requester = _create_verified_user("conc_req")
-    admin_user = _create_verified_user("conc_adm")
+    requester = create_verified_user(client, "conc_req")
+    admin_user = create_verified_user(client, "conc_adm")
     created_requests: list[str] = []
     created_tenants: list[str] = []
 
