@@ -1315,6 +1315,7 @@ class Attachment(Screening, ExchangeRecord, Base):
 
 class SubmissionEvent(ExchangeRecord, Base):
     __tablename__ = "submission_history"
+    confirmed_type: Mapped[str | None] = mapped_column(String(32))
     submission_id: Mapped[int] = mapped_column(ForeignKey("submissions.id"), index=True)
     actor: Mapped[str] = mapped_column(ForeignKey("users.id"))
     action: Mapped[str] = mapped_column(String(64))
