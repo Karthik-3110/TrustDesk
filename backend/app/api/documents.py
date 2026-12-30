@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import (
@@ -16,7 +16,6 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.orm import Session
 
 from app.core.tenant import (
     OrganizationAccess,
@@ -24,7 +23,7 @@ from app.core.tenant import (
     require_organization_membership,
     require_organization_publisher,
 )
-from app.db.database import get_db
+from app.db.database import DB
 from app.db.models import Document, DocumentCategory, DocumentVersion
 from app.services import document_service, publishing_service
 from app.services.audit_service import record_audit_event
@@ -266,8 +265,8 @@ def _to_version_response(ver: DocumentVersion) -> DocumentVersionResponse:
 # ------------------------------------------------------------------
 @router.get("/categories", response_model=list[CategoryResponse])
 def list_categories(
-    access: OrganizationAccess = Depends(require_organization_membership),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(require_organization_membership)],
+    db: DB,
 ) -> list[CategoryResponse]:
     cats = publishing_service.ensure_default_categories(db, tenant_id=access.tenant.id)
     return [_to_category_response(c) for c in cats if c.is_active]
@@ -280,8 +279,8 @@ def list_categories(
 )
 def create_category(
     payload: CategoryCreateRequest,
-    access: OrganizationAccess = Depends(permitted("documents.update")),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(permitted("documents.update"))],
+    db: DB,
 ) -> CategoryResponse:
     cat = publishing_service.create_category(
         db,
@@ -301,17 +300,18 @@ def create_category(
     status_code=status.HTTP_201_CREATED,
 )
 def upload_and_scan_document(
-    file: UploadFile = File(...),
-    request_id: UUID | None = Form(None),
+    file: Annotated[UploadFile, File()],
+    request_id: Annotated[UUID | None, Form()] = None,
     intended_visibility: str = Form(default="internal"),
     public_title: str | None = Form(default=None),
     public_description: str | None = Form(default=None),
-    category_id: UUID | None = Form(default=None),
+    category_id: Annotated[UUID | None, Form()] = None,
     tags: str | None = Form(default=None),
     allow_public_download: bool = Form(default=False),
     require_visitor_login: bool = Form(default=False),
-    access: OrganizationAccess = Depends(permitted("documents.upload")),
-    db: Session = Depends(get_db),
+    *,
+    access: Annotated[OrganizationAccess, Depends(permitted("documents.upload"))],
+    db: DB,
 ) -> DocumentScanResponse:
     parsed_tags = [t.strip() for t in tags.split(",") if t.strip()] if tags else []
     doc = document_service.process_document_upload(
@@ -356,8 +356,9 @@ def list_organization_documents(
     order: str = "newest",
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=100),
-    access: OrganizationAccess = Depends(require_organization_membership),
-    db: Session = Depends(get_db),
+    *,
+    access: Annotated[OrganizationAccess, Depends(require_organization_membership)],
+    db: DB,
 ) -> list[DocumentScanResponse]:
     docs = document_service.list_tenant_documents(
         db, access, section, q.strip(), order, page, page_size
@@ -372,8 +373,8 @@ def list_organization_documents(
 @router.get("/{document_id}", response_model=DocumentScanResponse)
 def get_organization_document(
     document_id: str,
-    access: OrganizationAccess = Depends(require_organization_membership),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(require_organization_membership)],
+    db: DB,
 ) -> DocumentScanResponse:
     doc = document_service.get_tenant_document(db, access=access, document_id=document_id)
     return _to_document_response(
@@ -384,8 +385,8 @@ def get_organization_document(
 @router.get("/{document_id}/preview")
 def preview_organization_document(
     document_id: str,
-    access: OrganizationAccess = Depends(require_organization_membership),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(require_organization_membership)],
+    db: DB,
 ):
     doc = document_service.get_tenant_document(db, access=access, document_id=document_id)
     if doc.scan_status != "safe" or doc.extraction_status != "completed":
@@ -411,8 +412,8 @@ def preview_organization_document(
 def publish_organization_document(
     document_id: str,
     payload: PublishDocumentRequest,
-    access: OrganizationAccess = Depends(require_organization_publisher),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(require_organization_publisher)],
+    db: DB,
 ) -> DocumentScanResponse:
     doc = publishing_service.publish_document(
         db,
@@ -431,8 +432,8 @@ def publish_organization_document(
 @router.post("/{document_id}/internal", response_model=DocumentScanResponse)
 def mark_organization_document_internal(
     document_id: str,
-    access: OrganizationAccess = Depends(require_organization_publisher),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(require_organization_publisher)],
+    db: DB,
 ) -> DocumentScanResponse:
     doc = publishing_service.mark_document_internal(db, access=access, document_id=document_id)
     return _to_document_response(doc)
@@ -441,8 +442,8 @@ def mark_organization_document_internal(
 @router.post("/{document_id}/unpublish", response_model=DocumentScanResponse)
 def unpublish_organization_document(
     document_id: str,
-    access: OrganizationAccess = Depends(require_organization_publisher),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(require_organization_publisher)],
+    db: DB,
 ) -> DocumentScanResponse:
     doc = publishing_service.unpublish_document(db, access=access, document_id=document_id)
     return _to_document_response(doc)
@@ -452,8 +453,8 @@ def unpublish_organization_document(
 def update_organization_document_metadata(
     document_id: str,
     payload: MetadataUpdateRequest,
-    access: OrganizationAccess = Depends(permitted("documents.update")),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(permitted("documents.update"))],
+    db: DB,
 ) -> DocumentScanResponse:
     doc = publishing_service.update_document_metadata(
         db,
@@ -473,8 +474,8 @@ def update_organization_document_metadata(
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_organization_document(
     document_id: str,
-    access: OrganizationAccess = Depends(permitted("documents.delete")),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(permitted("documents.delete"))],
+    db: DB,
 ) -> None:
     publishing_service.delete_document(db, access=access, document_id=document_id)
 
@@ -485,8 +486,8 @@ def delete_organization_document(
 @router.get("/{document_id}/versions", response_model=list[DocumentVersionResponse])
 def list_organization_document_versions(
     document_id: str,
-    access: OrganizationAccess = Depends(permitted("sentinel.read")),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(permitted("sentinel.read"))],
+    db: DB,
 ) -> list[DocumentVersionResponse]:
     versions = publishing_service.list_document_versions(db, access=access, document_id=document_id)
     return [_to_version_response(v) for v in versions]
@@ -499,11 +500,12 @@ def list_organization_document_versions(
 )
 def upload_organization_document_version(
     document_id: str,
-    file: UploadFile = File(...),
-    request_id: UUID | None = Form(None),
+    file: Annotated[UploadFile, File()],
+    request_id: Annotated[UUID | None, Form()] = None,
     change_notes: str | None = Form(default=None),
-    access: OrganizationAccess = Depends(permitted("documents.update")),
-    db: Session = Depends(get_db),
+    *,
+    access: Annotated[OrganizationAccess, Depends(permitted("documents.update"))],
+    db: DB,
 ) -> DocumentVersionResponse:
     ver = document_service.process_document_upload(
         db,
@@ -523,8 +525,8 @@ def upload_organization_document_version(
 def approve_organization_document_version(
     document_id: str,
     version_id: UUID,
-    access: OrganizationAccess = Depends(require_organization_publisher),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(require_organization_publisher)],
+    db: DB,
 ) -> DocumentScanResponse:
     doc = publishing_service.approve_document_version(
         db, access=access, document_id=document_id, version_id=version_id
@@ -560,7 +562,7 @@ def _serialize_public_profile(t) -> dict[str, Any]:
 
 @profile_router.get("")
 def get_org_public_profile_settings(
-    access: OrganizationAccess = Depends(permitted("organization.update")),
+    access: Annotated[OrganizationAccess, Depends(permitted("organization.update"))],
 ):
     return _serialize_public_profile(access.tenant)
 
@@ -568,8 +570,8 @@ def get_org_public_profile_settings(
 @profile_router.patch("")
 def update_org_public_profile_settings(
     payload: PublicProfileUpdateRequest,
-    access: OrganizationAccess = Depends(permitted("organization.update")),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(permitted("organization.update"))],
+    db: DB,
 ):
     t = publishing_service.update_public_profile(
         db,
@@ -591,8 +593,9 @@ def update_org_public_profile_settings(
 def archive(
     document_id: str,
     archived: bool = True,
-    access: OrganizationAccess = Depends(permitted("documents.delete")),
-    db: Session = Depends(get_db),
+    *,
+    access: Annotated[OrganizationAccess, Depends(permitted("documents.delete"))],
+    db: DB,
 ):
     doc = (
         db.query(Document)
@@ -629,8 +632,9 @@ def archive(
 def security_report(
     document_id: str,
     version: UUID | None = None,
-    access: OrganizationAccess = Depends(permitted("sentinel.read")),
-    db: Session = Depends(get_db),
+    *,
+    access: Annotated[OrganizationAccess, Depends(permitted("sentinel.read"))],
+    db: DB,
 ):
     doc = document_service.get_tenant_document(db, access=access, document_id=document_id)
     v = (
@@ -664,8 +668,9 @@ def rescan(
     request: Request,
     version: UUID | None = None,
     clear_review: str | None = None,
-    access: OrganizationAccess = Depends(permitted("documents.update")),
-    db: Session = Depends(get_db),
+    *,
+    access: Annotated[OrganizationAccess, Depends(permitted("documents.update"))],
+    db: DB,
 ):
     from app.services.screening_service import rescreen
 

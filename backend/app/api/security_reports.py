@@ -3,12 +3,21 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import case, Integer, String, cast, func, literal, or_, select, union_all
-from sqlalchemy.orm import Session
+from sqlalchemy import (
+    Integer,
+    String,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    union_all,
+)
 
 from app.core.superadmin import require_superadmin
 from app.core.tenant import PERMISSIONS, OrganizationAccess, permitted
-from app.db.database import get_db
+from app.db.database import DB
 from app.db.models import (
     Attachment,
     Document,
@@ -133,7 +142,7 @@ def metrics(db, c):
 @router.get("/organizations/{organization_id}/security/overview")
 def overview(
     access: Annotated[OrganizationAccess, Depends(permitted("sentinel.read"))],
-    db: Annotated[Session, Depends(get_db)],
+    db: DB,
     page: int = Query(1, ge=1, le=100000),
     q: str = Query("", max_length=120),
     status: str = "",
@@ -190,7 +199,7 @@ def overview(
 
 
 @router.get("/superadmin/security/health", dependencies=[Depends(require_superadmin)])
-def health(db: Annotated[Session, Depends(get_db)]):
+def health(db: DB):
     stats = metrics(db, rows().c)
     return {
         "sentinel": sentinel_service.is_loaded,
