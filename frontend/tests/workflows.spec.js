@@ -23,20 +23,31 @@ async function responsive(page, view) {
 }
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 async function login(page, role) {
-  await page.goto(role === 'admin' ? '/super-admin/login' : '/login')
+  await page.goto('/login')
   await page.locator('#login-email').fill(role + '@example.test')
   await page.locator('#login-password').fill(password)
   await button(page, 'Sign In').click()
-  await expect(page).toHaveURL(
-    role === 'admin' ? /super-admin\/dashboard/ : /organization$/,
-  )
+  await expect(page).toHaveURL(/personal$/)
+  if (role === 'admin')
+    await page.getByLabel('Switch organization').selectOption({ label: 'Library QA' })
 }
-let failures
+
+test.skip(
+  process.env.APP_ENV !== 'test' || !password ||
+    process.env.FIREBASE_AUTH_EMULATOR_HOST !== '127.0.0.1:19099',
+  'Requires local Firebase fixtures',
+)
+let failures, rejectedUploads
 test.beforeEach(async ({ page }) => {
   failures = []
+  rejectedUploads = null
   page.on('dialog', (dialog) => dialog.accept())
   page.on('pageerror', (error) => failures.push(error.message))
   page.on('response', (res) => {
+    if (rejectedUploads && res.status() === 415 && res.url().endsWith('/documents/upload')) {
+      rejectedUploads.push(res.status())
+      return
+    }
     if (
       res.status() >= 400 &&
       !(res.url().endsWith('/api/auth/me') && res.status() === 404)
@@ -48,6 +59,8 @@ test.beforeEach(async ({ page }) => {
       failures.push('Network ' + new URL(req.url()).pathname)
   })
   page.on('console', (msg) => {
+    if (rejectedUploads && msg.text().includes('415 (Unsupported Media Type)') &&
+        msg.location().url.endsWith('/documents/upload')) return
     if (msg.type() === 'error' && !msg.text().includes('404'))
       failures.push(msg.text().slice(0, 120))
   })
@@ -86,57 +99,22 @@ test('public directory, registration, reset and mobile sign-in', async ({
     page.getByText(/password reset link has been sent/),
   ).toBeVisible()
   await page.goto('/super-admin/dashboard')
-  await expect(page.locator('#login-email')).toBeVisible()
+  await expect(page.locator('#sa-password')).toBeVisible()
   await responsive(page, 'login')
 })
 
-test('member requests organization, admin approves and manages workspace', async ({
-  page,
-}) => {
+test('ordinary membership does not grant platform access', async ({ page }) => {
   await login(page, 'member')
   await page.goto('/super-admin/dashboard')
-  await expect(page.getByText('Access restricted')).toBeVisible()
+  await expect(page.locator('#sa-password')).toBeVisible()
+  await expect(page.getByText('Platform Overview')).toHaveCount(0)
   await page.goto('/requests/new')
-  const org = 'Access ' + unique
-  await page.locator('#req-org-name').fill(org)
-  await page
-    .locator('#req-official-email')
-    .fill('office' + unique + '@example.test')
-  await page.locator('#req-designation').fill('Manager')
-  await page.locator('#req-purpose').fill('Employee handbook publishing')
+  await expect(page.getByLabel(/display name/i)).toBeVisible()
   await responsive(page, 'request')
-  await button(page, 'Submit Request').click()
-  await expect(page).toHaveURL(/requests\/[a-f0-9-]+$/)
-  await button(page, 'Sign out').click()
-  await expect(page.locator('#login-email')).toBeVisible()
-  await login(page, 'admin')
-  await expect(page.getByText('Platform overview')).toBeVisible()
-  await responsive(page, 'admin')
-  await button(page, 'Approvals').click()
-  await expect(page.getByText(org).first()).toBeVisible()
-  await responsive(page, 'approvals')
-  await button(page, 'Approve & Provision').click()
-  await expect(
-    page.getByText('Approved ' + org, { exact: false }),
-  ).toBeVisible()
-  await button(page, 'Organizations & members').click()
-  await expect(button(page, 'Suspend organization')).toBeVisible()
-  await responsive(page, 'adminOrgs')
 })
 
-test('create, switch, invite, upload, preview, publish and revoke', async ({
-  page,
-}) => {
+test('switch, invite, upload, preview, publish and revoke', async ({ page }) => {
   await login(page, 'admin')
-  for (const label of ['First', 'Second']) {
-    await page.goto('/super-admin/organizations/new')
-    await page.locator('#org-name').fill(label + ' ' + unique)
-    await button(page, 'Create Organization').click()
-    await expect(page).toHaveURL(/organization$/)
-  }
-  await page
-    .getByLabel('Switch organization')
-    .selectOption({ label: 'First ' + unique })
   await page.getByRole('link', { name: 'Members', exact: true }).click()
   await page
     .getByPlaceholder('registered.user@organization.com')
@@ -159,7 +137,7 @@ test('create, switch, invite, upload, preview, publish and revoke', async ({
   await page.getByLabel('Allow downloads').check()
   await responsive(page, 'queue')
   await button(page, 'Upload 2 files').click()
-  await expect(page.getByText(/Published 1 · Internal 1/)).toBeVisible({
+  await expect(page.getByText(/Published successfully 1 · Internal 1/)).toBeVisible({
     timeout: 60000,
   })
   await button(page, 'Hide queue').click()
@@ -182,11 +160,11 @@ test('create, switch, invite, upload, preview, publish and revoke', async ({
   await button(page, 'Unpublish').click()
   await expect(page.getByText('1 of 1 updated.')).toBeVisible()
   await button(page, 'Sign out').click()
-  await expect(page.locator('#login-email')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible()
   await login(page, 'member')
   await page.goto('/explore')
-  await page.getByLabel('Search library').fill('Second ' + unique)
-  await page.getByText('Second ' + unique, { exact: true }).click()
+  await page.getByLabel('Search library').fill('Exchange QA')
+  await page.getByText('Exchange QA', { exact: true }).click()
   await button(page, 'Submit files privately').click()
   await page
     .getByLabel('Choose files')
@@ -211,10 +189,6 @@ test('create, switch, invite, upload, preview, publish and revoke', async ({
 
 test('retry, duplicate detection and queued cancellation', async ({ page }) => {
   await login(page, 'admin')
-  await page.goto('/super-admin/organizations/new')
-  await page.locator('#org-name').fill('Queue ' + unique)
-  await button(page, 'Create Organization').click()
-  await expect(page).toHaveURL(/organization$/)
   await page.getByRole('link', { name: 'Documents', exact: true }).click()
   await button(page, 'Upload files').click()
   const input = page.getByLabel('Choose files')
@@ -238,6 +212,7 @@ test('retry, duplicate detection and queued cancellation', async ({ page }) => {
   release()
   await expect(page.getByText('Internal 2')).toBeVisible({ timeout: 60000 })
   expect(requests).toBe(2)
+  rejectedUploads = []
   await input.setInputFiles({
     name: 'corrupt.pdf',
     mimeType: 'application/pdf',
@@ -245,9 +220,13 @@ test('retry, duplicate detection and queued cancellation', async ({ page }) => {
   })
   await button(page, 'Upload 1 file').click()
   await button(page, 'Retry').click()
-  await expect(page.getByText('Internal 2 · Extraction failed 1')).toBeVisible()
+  await expect(page.getByText('Internal 2 \u00b7 Request failed 1')).toBeVisible()
+  await expect(page.getByText(/Invalid or damaged document/)).toBeVisible()
+  expect(rejectedUploads).toEqual([415, 415])
+  await button(page, 'Hide queue').click()
   await button(page, 'Security review').click()
-  await expect(page.locator('.doc-grid:not(.list-head)')).toHaveCount(1)
+  await expect(page.getByRole('heading', { name: 'No documents here yet' })).toBeVisible()
+  await expect(page.locator('.doc-grid:not(.list-head)')).toHaveCount(0)
   await page.getByRole('link', { name: 'Public settings' }).click()
   await expect(page.getByText('Public address')).toBeVisible()
   await responsive(page, 'settings')

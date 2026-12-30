@@ -23,6 +23,7 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
   const click = (page, name) =>
     page.getByRole('button', { name, exact: true }).click()
   const org = await login('admin')
+  await org.getByLabel('Switch organization').selectOption({ label: 'Exchange QA' })
   await org.getByText('Document Requests', { exact: true }).click()
   await org.getByText('Create Request', { exact: true }).click()
   await org.getByLabel('Request title').fill(title)
