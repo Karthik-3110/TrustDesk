@@ -1,11 +1,12 @@
 from dataclasses import dataclass
+from typing import Annotated
 
-from fastapi import Request, Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user
-from app.db.database import get_db
+from app.core.security import Actor
+from app.db.database import DB
 from app.db.models import Membership, Tenant, User
 
 
@@ -33,8 +34,8 @@ def apply_transaction_tenant_context(
 def require_organization_membership(
     organization_id: str,
     request: Request,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    current_user: Actor,
+    db: DB,
 ) -> OrganizationAccess:
     """
     Independently verify that the authenticated user holds an active membership
@@ -82,7 +83,7 @@ def require_organization_membership(
 
 
 def require_organization_owner(
-    access: OrganizationAccess = Depends(require_organization_membership),
+    access: Annotated[OrganizationAccess, Depends(require_organization_membership)],
 ) -> OrganizationAccess:
     """Restrict access to organization owners."""
     if access.membership.role != "owner":
@@ -137,7 +138,7 @@ ASSIGNABLE = set(PERMISSIONS) - {"owner"}
 
 def permitted(permission):
     def authorize(
-        access: OrganizationAccess = Depends(require_organization_membership),
+        access: Annotated[OrganizationAccess, Depends(require_organization_membership)],
     ):
         if permission not in PERMISSIONS.get(access.membership.role, set()):
             raise HTTPException(403, "Missing permission: " + permission)
