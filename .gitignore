@@ -68,3 +68,15 @@ ml/**/*.joblib
 !ml/document_classifier/A_tfidf.joblib
 **/uploads/
 **/private_datasets/
+
+# Generated checks and local processing
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.log
+*.tmp
+.vite/
+trustdesk_scan_*/
+ml/**/training_args.bin
+ml/**/runs/
