@@ -294,9 +294,8 @@ def test_concurrent_user_registrations_get_unique_sequential_codes():
         with patch(
             "app.core.security.verify_firebase_id_token",
             side_effect=fake_verify,
-        ):
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                results = list(pool.map(register_one, uids))
+        ), ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(register_one, uids))
 
         codes = sorted(r["id"] for r in results)
         assert len(set(codes)) == 4, f"Duplicate IDs generated: {codes}"

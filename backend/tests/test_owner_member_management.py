@@ -1,10 +1,10 @@
-from trust_helpers import admin_headers, ready
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from trust_helpers import admin_headers, create_verified_user, ready
 
 from app.db.database import SessionLocal
 from app.db.models import (
@@ -18,23 +18,6 @@ from app.db.models import (
 from app.main import app
 
 client = TestClient(app)
-
-
-def _create_verified_user(prefix: str) -> dict:
-    uid = f"test_inapp_{prefix}_{uuid.uuid4().hex[:10]}"
-    claims = {
-        "uid": uid,
-        "email": f"{uid}@example.com",
-        "email_verified": True,
-        "name": f"InApp {prefix.upper()}",
-    }
-    with patch("app.core.security.verify_firebase_id_token", return_value=claims):
-        res = client.post(
-            "/api/auth/session",
-            headers={"Authorization": f"Bearer token-{uid}"},
-        )
-        assert res.status_code == 200, res.text
-        return res.json()
 
 
 def _cleanup(
@@ -108,11 +91,11 @@ def _cleanup(
 
 
 def test_in_app_invitations_and_owner_member_management():
-    superadmin = _create_verified_user("superadmin")
-    owner_a = _create_verified_user("owner_a")
-    owner_b = _create_verified_user("owner_b")
-    invitee = _create_verified_user("invitee")
-    outsider = _create_verified_user("outsider")
+    superadmin = create_verified_user(client, "superadmin")
+    owner_a = create_verified_user(client, "owner_a")
+    owner_b = create_verified_user(client, "owner_b")
+    invitee = create_verified_user(client, "invitee")
+    outsider = create_verified_user(client, "outsider")
 
     created_requests: list[str] = []
     created_tenants: list[str] = []
@@ -295,7 +278,7 @@ def test_in_app_invitations_and_owner_member_management():
             db = SessionLocal()
             try:
                 db_inv = db.query(Invitation).filter(Invitation.id == uuid.UUID(exp_id)).first()
-                db_inv.expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+                db_inv.expires_at = datetime.now(UTC) - timedelta(hours=1)
                 db.commit()
             finally:
                 db.close()

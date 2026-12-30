@@ -1,4 +1,3 @@
-from trust_helpers import admin_headers
 import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -6,29 +5,13 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from trust_helpers import admin_headers, create_verified_user
 
 from app.db.database import SessionLocal
 from app.db.models import AuditLog, Membership, Tenant, User
 from app.main import app
 
 client = TestClient(app)
-
-
-def _create_verified_user(prefix: str) -> dict:
-    uid = f"test_{prefix}_{uuid.uuid4().hex[:10]}"
-    claims = {
-        "uid": uid,
-        "email": f"{uid}@example.com",
-        "email_verified": True,
-        "name": f"Test {prefix.upper()}",
-    }
-    with patch("app.core.security.verify_firebase_id_token", return_value=claims):
-        res = client.post(
-            "/api/auth/session",
-            headers={"Authorization": f"Bearer token-{uid}"},
-        )
-        assert res.status_code == 200, res.text
-        return res.json()
 
 
 def _cleanup(tenant_ids: list[str], user_uids: list[str]) -> None:
@@ -83,9 +66,9 @@ def test_organization_foundation_and_tenant_isolation():
     assert client.get("/api/organizations").status_code == 401
     assert client.post("/api/organizations", json={"name": "NoAuth"}).status_code == 401
 
-    user_a = _create_verified_user("org_a")
-    user_b = _create_verified_user("org_b")
-    admin_u = _create_verified_user("org_adm")
+    user_a = create_verified_user(client, "org_a")
+    user_b = create_verified_user(client, "org_b")
+    admin_u = create_verified_user(client, "org_adm")
     created_tenant_ids: list[str] = []
 
     platform = admin_headers(client)
@@ -266,7 +249,7 @@ def test_organization_foundation_and_tenant_isolation():
 
 
 def test_concurrent_organization_creation_generates_unique_o_and_t_ids():
-    admin_u = _create_verified_user("conc_org_adm")
+    admin_u = create_verified_user(client, "conc_org_adm")
     created_tenant_ids: list[str] = []
 
     platform = admin_headers(client)
@@ -293,9 +276,11 @@ def test_concurrent_organization_creation_generates_unique_o_and_t_ids():
         return res.json()
 
     try:
-        with patch("app.core.security.verify_firebase_id_token", side_effect=fake_verify):
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                results = list(pool.map(create_one, range(4)))
+        with (
+            patch("app.core.security.verify_firebase_id_token", side_effect=fake_verify),
+            ThreadPoolExecutor(max_workers=4) as pool,
+        ):
+            results = list(pool.map(create_one, range(4)))
 
         org_ids = [r["organization_id"] for r in results]
         tenant_ids = [r["tenant_id"] for r in results]
