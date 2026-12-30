@@ -2,33 +2,61 @@
 
 TrustDesk is a multi-tenant document workspace. Approved organizations manage members, publish screened documents and privately review outside submissions. Visitors can browse the library and ask for relevant passages with citations.
 
-## Phase 1 trust engine
+Organizations need to separate public resources from confidential applications while tracking who reviewed each version. TrustDesk keeps publication, file screening and submission decisions separate.
 
-Each Firebase identity gets a personal dashboard at `/personal`. Use Applications to save a draft, verify the applicant mailbox by four-digit OTP and submit for manual Superadmin approval. Organization permissions come from active memberships. The independent reviewer signs in at `/superadmin`. See the [Phase 1 implementation report](docs/PHASE1.md) for API changes, access rules, rollout checks and limitations.
+## Organization verification and discovery
 
-Before serving traffic, back up PostgreSQL and storage, install the updated requirements and run Alembic as shown below. Revision `f120260001ab` is forward-only. Existing workspaces keep their members and documents but start as legacy. Public discovery and public file access resume only after an owner selects verification on the workspace dashboard and completes review. Legacy pending applicants must complete the new form. Direct platform provisioning also creates a private workspace.
+Each Firebase identity gets a personal dashboard at `/personal`. Use Applications to save a draft, verify the applicant mailbox by four-digit OTP and submit for manual Superadmin approval. Organization permissions come from active memberships. The independent reviewer signs in at `/superadmin`.
 
-Set `TRUST_SMTP_HOST`, `TRUST_SMTP_PORT` (default 587), `TRUST_SMTP_USER`, `TRUST_SMTP_PASSWORD` and `TRUST_SMTP_FROM` in the backend environment. Use authenticated STARTTLS. Missing email credentials block delivery with HTTP 503. Keep verification files in persistent private storage. Never serve the storage directory as static files.
+Before serving traffic, back up PostgreSQL and storage, install the updated requirements and run Alembic as shown below. Revision `f120260001ab` is forward-only. Revision `28a58ced39ff` carries existing approvals forward for eligible active workspaces. Other legacy organizations must complete verification before public discovery and access. Legacy pending applicants must complete the new form. Direct platform provisioning also creates a private workspace.
 
-## Phase 2 document exchange
+Set a dedicated random `TRUST_OTP_SECRET` and keep it stable across workers. Set `TRUST_SMTP_HOST`, `TRUST_SMTP_PORT` (default 587), `TRUST_SMTP_USER`, `TRUST_SMTP_PASSWORD` and `TRUST_SMTP_FROM` in the backend environment. Use authenticated STARTTLS. Missing email credentials block delivery with HTTP 503. Keep verification files in persistent private storage. Never serve the storage directory as static files.
 
-Apply Alembic revision `70b39fc41eef` before starting the updated API. It adds six tables and two nullable notification columns. Request and submission codes use PostgreSQL sequences. Each submission inherits its tenant through its request. Published requirements and policies are immutable. Duplicate a request to change them. The original direct upload and inbox remain available.
+## Document exchange
+
+Request and submission codes use PostgreSQL sequences. Each submission inherits its tenant through its request. Published requirements and policies are immutable. Duplicate a request to change them. The original direct upload and inbox remain available.
 
 - Owners, admins and document managers build requests at `/organization/requests`. Publication requires a future deadline and a named mandatory document. Only verified, active, publicly discoverable portals can offer public requests. Start and expiry are computed on access. Times are stored in UTC and displayed locally.
 - Share `/apply/{id}` for public requests. Private invitations use an expiring grant for one verified email. Email links carry a random token in the URL fragment. Resending rotates its digest. Matching signed-in recipients can also open the grant through `/invited`. Revocation or expiry blocks access, including corrections. Renew access when extending a correction deadline.
 - Applicants discover requests at `/available` or on public profiles. Each account has one application per request at `/my-submissions`. Capacity counts initial submissions, including subsequent withdrawals. Corrections consume no extra slot. Save contact details before leaving. Uploads persist independently.
-- Owners and admins inspect flagged text at `/organization/incoming/security`. Suspicious or unreadable files require replacement. Sentinel and extraction settings are shared with Phase 1. External files have private storage keys and never create library documents or search chunks. Preserve storage alongside the database, including prior versions.
+- Owners and admins inspect flagged text at `/organization/incoming/security`. Suspicious or unreadable files require replacement. Library uploads and private submissions share the screening pipeline. External files have private storage keys and never create library documents or search chunks. Preserve storage alongside the database, including prior versions.
 - Owners, admins and reviewers use `/organization/incoming`. Owners and admins assign reviewers. Start review, accept files or mark individual replacements with feedback, then decide. An explicit correction deadline may extend beyond expiry. Closing, pausing or archiving blocks further uploads. Stale decisions require refreshing the page.
 - API routes under `/api/exchange` cover `available`, `invited`, `apply`, `mine`, `stats`, `notifications` and organization-scoped `requests`, `invitations`, `incoming`, `security` and `stats`. See the Document exchange group at `/docs` for payloads.
 - Set the first `ALLOWED_ORIGINS` entry to the frontend URL used in email links. Configure the existing SMTP credentials. In-app notices commit with the action. From `backend`, run `.venv/Scripts/python -m scripts.retry_exchange` periodically to retry up to 100 pending notices per run, with five attempts per notice. Use Resend on the request for failed invitations. SMTP delivery is separate from the database transaction.
+
+## Document security
+
+Each upload goes through file type validation, ClamAV, structural checks and text extraction. A bounded worker screens the content with Sentinel and identifies the document category. SHA-256 fingerprints support duplicate checks and verification before rescans. Reviewers can inspect reports, request replacements and review eligible flags. A clean result alone does not publish a document.
 
 ## Architecture
 
 - `frontend/src` contains the React 19 and JavaScript app, Vite, Tailwind CSS 4, React Router, Axios, Firebase Web SDK and Lucide. `routes` lazy-loads pages. `components` holds shared layout and controls, `features/documents` holds the queue, forms, details and file viewer, and `contexts` manages identity and workspace selection.
 - `backend/app` contains FastAPI routes in `api`, access checks and configuration in `core`, SQLAlchemy models and sessions in `db`, and business logic in `services`. `backend/migrations` contains Alembic revisions. `backend/scripts` contains setup utilities.
 - PostgreSQL 17 stores identities, tenants, requests, invitations, memberships, audit events, settings, documents, versions and safe member-document chunks. Sequences generate U, T, O and D identifiers. Sequence gaps are normal. Public Q&A ranks keyword matches and returns cited extracts. The vector extension is enabled for compatibility. No external LLM or embedding service is required.
-- PyMuPDF, python-docx and RapidOCR extract text. Sentinel V3.1 uses local PyTorch and Transformers DistilBERT weights in advisory review mode. `ml/` holds the models, training code and datasets. Private files stay outside frontend assets.
-- `backend/tests` covers identity, tenant access, onboarding, screening and publication. `frontend/tests` contains local browser workflows. See [baseline inventory](docs/FEATURE_INVENTORY.md) and [verification report](TRUSTDESK_OPTIMIZATION_REPORT.md).
+- PyMuPDF, python-docx and RapidOCR extract text. Sentinel V3.1 uses local PyTorch and Transformers DistilBERT weights in advisory review mode. `ml/` holds the active models, dataset utilities and evaluation results. Private files stay outside frontend assets.
+- `backend/tests` covers identity, tenant access, onboarding, screening and publication. `frontend/tests` contains local browser workflows.
+
+### Repository layout
+
+```text
+backend/
+  app/             API, access controls, models and services
+  migrations/      Alembic environment and revision history
+  scripts/         Operator commands and local test setup
+  storage/         Local private documents, ignored by Git
+  tests/           Pytest integration and regression tests
+frontend/
+  public/          Static assets
+  src/             React application
+  tests/           Playwright workflows and emulator configuration
+ml/
+  datasets/        Research utilities and local data
+  document_classifier/
+  evaluation/      Classifier comparison reports
+  sentinel_distilbert_v3_1/
+docker-compose.yml  Local PostgreSQL and ClamAV
+render.yaml         API deployment template
+```
 
 ## Development setup
 
@@ -46,7 +74,13 @@ Enable Email/Password and Google sign-in in a Firebase project. Add the local an
 
 ### Sentinel artifacts
 
-Install the trusted V3.1 export together in `ml/sentinel_distilbert_v3_1/`. It needs `config.json`, `model.safetensors`, `tokenizer.json`, `tokenizer_config.json` and `review_candidate.json`. Copy the weights separately from private storage. Git ignores them. Startup validates the weights digest and loads the export locally. Missing or incompatible files fail readiness. See [installation, rescans, verification and rollback](docs/SENTINEL_V31.md).
+Install the trusted V3.1 export together in `ml/sentinel_distilbert_v3_1/`. It needs `config.json`, `model.safetensors`, `tokenizer.json`, `tokenizer_config.json` and `review_candidate.json`. Copy the weights separately from private storage. Git ignores them. Startup validates the weights digest and loads the export locally. Missing or incompatible files fail readiness.
+
+Sentinel V3.1 uses FP32 DistilBERT with 512 tokens, 800-character chunks and 100-character overlap. Label 0 means benign. Label 1 triggers review at or above 0.9998130202293396. This is an advisory candidate. Keep the release files together and restart workers after installation.
+
+For an upgrade to security policy 3.3, back up the database and document store together. After migration, with ClamAV available, run `python -m scripts.rescan_retired_reviews --apply` from the activated backend environment. Restart API workers. Review each affected version and its report history. A failed rescan can take a public version offline. To inspect current versions first, use `python -m scripts.rescan_documents ORG001 D001 D002` with real IDs and the local API running. Add `--apply` only to rescan those versions.
+
+The optional research scripts in `ml/datasets` use `yanismiraoui/prompt_injections_v2`. Verify its license before redistribution. Keep the diagnostic `fp_eval.csv` separate from training augmentation and the original test split. No dataset is required for inference.
 
 ### Security services setup
 
@@ -62,7 +96,17 @@ cd backend
 .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Windows uses the bundled DLL through the requirements command below. Keep the application checkout and its virtual environment together. Deploy `ml/document_classifier/{A_tfidf.joblib,labels.json,run.json}` with the backend. Classifier paths are relative to the trusted project ML folder. Never put uploads there. The comparison reports are under `ml/evaluation/document_classifier`. The model operates independently of Sentinel V3.1 and returns advisory top-three probabilities. The hybrid-v3 policy uses category-specific indicators alongside the unmodified model probabilities. Certificate predictions at 0.35 or above need a lead of at least 0.15 and corroborating evidence. Predictions at 0.60 or above can use a distinctive cue. A clear certificate title, award statement and separate supporting evidence can resolve weaker predictions when no strong competing structure exists. Other categories retain the configured fallback confidence threshold. These rules are provisional given limited real-world evaluation. Choose an expected type in the request builder or leave it unset for custom documents. This does not change published requests. For older submissions, use Re-identify document on a cleared attachment. Reviewers can refresh approved files as a separate advisory result while the original report and approval stay intact. Use Rescan version for library documents.
+Windows uses the bundled DLL through the requirements command below. Keep the application checkout and its virtual environment together.
+
+### Document classifier
+
+Experiment A is a scikit-learn TF-IDF vectorizer and logistic regression pipeline. It identifies resumes, certificates, marksheets, offer letters, cover letters, invoices, policies and other documents. Deploy the trusted `ml/document_classifier/A_tfidf.joblib` pipeline and `labels.json` together. The accompanying `run.json` records training metadata. Classifier paths are relative to the trusted project ML folder. Never put uploads there. The comparison reports are under `ml/evaluation/document_classifier`. The model operates independently of Sentinel V3.1 and returns advisory top-three probabilities.
+
+The hybrid-v3 policy uses category-specific indicators alongside the unmodified model probabilities. Certificate predictions at 0.35 or above need a lead of at least 0.15 and corroborating evidence. Predictions at 0.60 or above can use a distinctive cue. A clear certificate title, award statement and separate supporting evidence can resolve weaker predictions when no strong competing structure exists. Other categories retain the configured fallback confidence threshold. These rules are provisional given limited real-world evaluation.
+
+Choose an expected type in the request builder or select **Any type** for custom documents. This does not change published requests. For older submissions, use Re-identify document on a cleared attachment. Reviewers can refresh approved files as a separate advisory result while the original report and approval stay intact. Use Rescan version for library documents.
+
+### Malware screening
 
 Start the database and the [official ClamAV container](https://docs.clamav.net/manual/Installing/Docker.html) at the repository root before testing uploads. Allow time and memory for the initial signature update.
 
@@ -74,7 +118,7 @@ docker compose logs --tail 20 clamav
 docker compose exec clamav clamdscan --version
 ```
 
-The daemon accepts streams on loopback port 3310. FreshClam maintains a separate persistent signature volume. Use `CLAMAV_HOST=clamav` for an API on the same private Compose network. Use a private daemon address on hosted deployments and install libmagic in the runtime image. Never expose clamd on a public interface. The application defaults to 15 MiB and refuses to clear streams above the configured container ceiling of 32 MiB. Exceeded scanner limits, incomplete responses, disabled mandatory checks and unavailable services restrict access. Signatures older than 72 hours block release. Check loaded signatures and service availability under Superadmin ? Document screening. If FreshClam has downloaded updates and clamd still reports old signatures, run `docker compose exec clamav clamdscan --reload` and recheck.
+The daemon accepts streams on loopback port 3310. FreshClam maintains a separate persistent signature volume. Use `CLAMAV_HOST=clamav` for an API on the same private Compose network. Use a private daemon address on hosted deployments and install libmagic in the runtime image. Never expose clamd on a public interface. The application defaults to 15 MiB and refuses to clear streams above the configured container ceiling of 32 MiB. Exceeded scanner limits, incomplete responses, disabled mandatory checks and unavailable services restrict access. Signatures older than 72 hours block release. Check loaded signatures and service availability under Superadmin > Document screening. If FreshClam has downloaded updates and clamd still reports old signatures, run `docker compose exec clamav clamdscan --reload` and recheck.
 
 See `backend/.env.example` for all settings. Override only the required values in an existing environment. Classifier settings use `DOCUMENT_CLASSIFIER_ENABLED`, `DOCUMENT_CLASSIFIER_MODEL_PATH`, `DOCUMENT_CLASSIFIER_LABELS_PATH` and `DOCUMENT_CLASSIFIER_CONFIDENCE_THRESHOLD`. Scanner settings use `CLAMAV_ENABLED`, `CLAMAV_HOST`, `CLAMAV_PORT` and `CLAMAV_TIMEOUT_SECONDS`. ClamAV and Sentinel run for each new version. A duplicate never transfers an approval.
 
@@ -88,21 +132,21 @@ Use the organization overview for filtered reports and incidents. The protected 
 - `POST /api/applications/{id}/evidence/{eid}/rescan` for eligible private verification files.
 - `GET /api/superadmin/security/health` with the independent administrator session. Only aggregate metrics and engine health are returned.
 
-#### Advisory document matching
+### Advisory document matching
 
 The builder suggests a type from whole words in the requirement name. An explicit selection survives renaming. Select `ANY_TYPE` to opt out of matching. A legacy empty field means the type was never recorded. Ambiguous names require a selection before publication. For published requests, the owner can open **Adjust document matching** in the request preview. This changes only advisory matching. Finalized applications keep their previous requirements and decisions.
 
-Policy `hybrid-v1` uses all readable pages, preserving line boundaries for section analysis. The TF-IDF pipeline receives whitespace-normalized text. Reports retain all eight original probabilities and display the three highest. The following settings are provisional.
+Policy `hybrid-v3` uses all readable pages, preserving line boundaries for section analysis. The TF-IDF pipeline receives whitespace-normalized text. Reports retain all eight original probabilities and display the three highest. The following settings are provisional.
 
 | Setting | Default | Meaning |
 |---|---:|---|
 | `DOCUMENT_CLASSIFIER_CONFIDENCE_THRESHOLD` | 0.80 | Minimum for identification by model alone |
-| `DOCUMENT_CLASSIFIER_MIN_MARGIN` | 0.12 | Required lead over the runner-up for either identification path |
+| `DOCUMENT_CLASSIFIER_MIN_MARGIN` | 0.12 | Default lead over the runner-up, with category and evidence exceptions |
 | `DOCUMENT_CLASSIFIER_MIN_GROUPS` | 3 | Minimum independent groups for structural support, with category-specific anchors |
 
 Strong structure can support the model's first choice below 0.80. A close result, conflicting structural evidence or insufficient text leads to uncertainty. OTHER requires strong model support without competing recognized structure. The expected type is compared only after identification. A type match cannot clear a security restriction or approve an application. These are advisory rules and require independent accuracy evaluation.
 
-After migrating, run from `backend` with the backend environment active.
+For optional maintenance after a migration, review the dry run before applying changes. Run from `backend` with the backend environment active.
 
 ```sh
 python -m scripts.refresh_matching
@@ -111,7 +155,7 @@ python -m scripts.refresh_matching --apply
 
 The first command previews counts. The second audits unambiguous missing types and refreshes eligible current submissions. The operation skips finalized applications, old file versions and restricted files. Existing security reports and business decisions remain in place. Only classification history and derived advisory fields change. A new policy or changed thresholds invalidate previous identification. Current-policy results can be rematched without reading the original. For stale results the application verifies the stored fingerprint and extracts text privately again because full submission text is not retained.
 
-The owner endpoint is `PUT /api/exchange/organizations/{organization_id}/requests/{rid}/requirements/{index}/type` with zero-based index, previous and expected_type. The applicant and reviewer file routes support `POST .../files/{fid}/reclassify`. Use **Refresh document type** on eligible older files. Use a full security rescan for legacy files lacking mandatory checks.
+The owner endpoint is `PUT /api/exchange/organizations/{organization_id}/requests/{rid}/requirements/{index}/type` with zero-based index, previous and expected_type. The applicant and reviewer file routes support `POST .../files/{fid}/reclassify`. Use **Re-identify document** on eligible older files. Use a full security rescan for legacy files lacking mandatory checks.
 
 ### Database and API
 
@@ -127,7 +171,7 @@ python -m venv .venv
 .venv/Scripts/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Back up any existing database and private storage before migration. The database must provide pgvector. A database administrator can run `CREATE EXTENSION IF NOT EXISTS vector` before migration if the migration role lacks extension privileges. Never reset an existing volume to resolve a schema mismatch. Check `GET /health` for liveness and `GET /health/ready` for migration, vector and active model checks. The API schema is at `/docs`.
+Back up any existing database and private storage before migration. The database must provide pgvector. A database administrator can run `CREATE EXTENSION IF NOT EXISTS vector` before migration if the migration role lacks extension privileges. Never reset an existing volume to resolve a schema mismatch. Check `GET /health` for liveness and `GET /health/ready` for migration, vector and Sentinel checks. Use the independent administrator screening dashboard to verify the classifier and ClamAV. The API schema is at `/docs`.
 
 ### Frontend
 
@@ -204,16 +248,17 @@ Set-Location backend
 docker exec trustdesk-qa-25439 pg_isready -U postgres
 .venv/Scripts/python -m alembic upgrade head
 .venv/Scripts/python -m alembic check
+.venv/Scripts/python -m ruff check app scripts tests
 .venv/Scripts/python -m pytest -q
 .venv/Scripts/python -m scripts.browser_fixtures
 $env:TD_START_TEST_API='1'
 $env:PATH="$PWD\.venv\Scripts;$env:PATH"
 Set-Location ../frontend
 npx.cmd playwright install chromium
-npx.cmd playwright test tests/trust.spec.js tests/exchange.spec.js
+npm.cmd run test:e2e
 ```
 
-The focused browser test uses the independent test administrator and approved applications from pytest. The older `workflows.spec.js` expects Firebase administrator login and needs updating. Stop the emulator after tests and stop the disposable database with `docker stop trustdesk-qa-25439`. Close the disposable terminal to clear environment settings.
+The browser suite uses the independent test administrator and approved applications from pytest. Use a fresh test database for each complete run to isolate invitation and membership changes. Stop the emulator after tests and stop the disposable database with `docker stop trustdesk-qa-25439`. Close the disposable terminal to clear environment settings.
 
 ## Production build and deployment
 
@@ -228,7 +273,7 @@ Build from a clean workspace with the public HTTPS API URL and Firebase web conf
 
 - Review [Render's blueprint settings](https://render.com/docs/blueprint-spec) before applying `render.yaml`. The template proposes a paid standard service and 10 GB disk, disables automatic deploys and requires private inputs. Review cost and capacity first. No deployment is needed for local development.
 - Use a persistent private volume for `TRUSTDESK_STORAGE_ROOT`. The template expects documents under `/var/data/documents` and the complete V3.1 artifact under `/var/data/sentinel_distilbert_v3_1`. Stage these privately before the first readiness check. Migrate existing stored bytes with their relative tenant keys. Back up database and file versions together and rehearse restoration.
-- Configure production `APP_ENV`, exact HTTPS `ALLOWED_ORIGINS`, trusted TLS proxy addresses in `FORWARDED_ALLOW_IPS`, PostgreSQL credentials and TLS certificate verification, Firebase credentials and the one-time superadmin setup key. Block direct traffic to the origin. Enforce per-IP and per-account throttling at the provider and proxy. Bound request sizes, read timeouts and worker resources. Set the proxy upload cap slightly above `MAX_UPLOAD_BYTES` for multipart overhead. The browser uses a five-minute transfer timeout. Native parsing and inference need host-level resource isolation for hostile workloads.
-- Start with one API worker per model and volume. The worker admits two file requests by default and serializes calls to each shared native runtime. Queue limits and status are available at `/api/uploads/limits` and `/api/uploads/{request_id}`. Progress is process-local. A retry should reuse its UUID. Closing a tab cannot recall bytes already processed by the server.
+- Configure production `APP_ENV`, exact HTTPS `ALLOWED_ORIGINS`, trusted TLS proxy addresses in `FORWARDED_ALLOW_IPS`, PostgreSQL credentials and TLS certificate verification, Firebase credentials and the one-time superadmin setup key. Block direct traffic to the origin. Enforce per-IP and per-account throttling at the provider and proxy. Bound request sizes, read timeouts and worker resources. Set the proxy upload cap slightly above `MAX_UPLOAD_BYTES` for multipart overhead. The library upload timeout is five minutes. Exchange uploads time out after four minutes. Native parsing and inference need host-level resource isolation for hostile workloads.
+- Start with one API worker. Each worker loads both models. The worker admits two file requests by default and serializes calls to each shared native runtime. Queue limits and status are available at `/api/uploads/limits` and `/api/uploads/{request_id}`. Progress is process-local. A retry should reuse its UUID. Closing a tab cannot recall bytes already processed by the server.
 - Install backend dependencies, run `alembic upgrade head` once and start Uvicorn. Verify readiness, remote sign-in, MFA, reset, suspension, tenant isolation, published/unpublished access and storage durability on staging before release. The readiness endpoint does not test real Firebase sign-in or disk persistence across redeploys.
 - Sentinel screens extracted text for prompt injection. ClamAV independently checks the original bytes. The application does not sanitize or rewrite the original. Download-disabled visitors receive text extracts instead of the original. A member can re-upload missing historical files from Documents → View → Versions.
