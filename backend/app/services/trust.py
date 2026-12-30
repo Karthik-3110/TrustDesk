@@ -9,7 +9,7 @@ import secrets
 import smtplib
 import ssl
 import unicodedata
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
 from email.message import EmailMessage
 from typing import Literal
@@ -19,16 +19,14 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, EmailStr, field_validator, model_validator
 from sqlalchemy import text
 
-from app.db.models import Challenge, Evidence, Membership, Notification, Tenant, User
+from app.db.models import Challenge, Membership, Notification, Tenant, User
 from app.db.models import OrganizationRequest as Application
 from app.services.audit_service import record_audit_event
 from app.services.publishing_service import normalize_website_url
 
 logger = logging.getLogger("trustdesk.trust")
 
-PERSONAL = set(
-    "gmail googlemail outlook hotmail live msn yahoo ymail icloud me proton protonmail aol gmx mail rediffmail zoho".split()
-)
+PERSONAL = {"gmail", "googlemail", "outlook", "hotmail", "live", "msn", "yahoo", "ymail", "icloud", "me", "proton", "protonmail", "aol", "gmx", "mail", "rediffmail", "zoho"}
 TYPES = (
     "Private company",
     "Public company",
@@ -47,7 +45,7 @@ REVIEW = {"legal_review_pending", "authorization_review_pending", "under_review"
 
 
 def now():
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class Identity(BaseModel):
@@ -115,13 +113,13 @@ def event(db, r, actor, action, stage=None, note=""):
         r.stage = stage
     r.history = [
         *r.history,
-        dict(
-            at=now().isoformat(),
-            actor=actor or "platform_admin:1",
-            action=action,
-            stage=r.stage,
-            note=note,
-        ),
+        {
+            "at": now().isoformat(),
+            "actor": actor or "platform_admin:1",
+            "action": action,
+            "stage": r.stage,
+            "note": note,
+        },
     ]
     if not actor and action != "evidence_access":
         db.add(
@@ -292,7 +290,7 @@ def _otp_secret() -> bytes:
     for env_key in ("TRUST_OTP_SECRET", "SUPERADMIN_SETUP_KEY", "POSTGRES_PASSWORD"):
         val = (os.getenv(env_key) or "").strip()
         if val:
-            return hashlib.sha256(f"trustdesk-otp:{val}".encode("utf-8")).digest()
+            return hashlib.sha256(f"trustdesk-otp:{val}".encode()).digest()
     # Last-resort process-scoped key (still HMAC, never plain fast hash of 4 digits)
     return _PROCESS_OTP_SECRET
 
@@ -301,7 +299,7 @@ _PROCESS_OTP_SECRET = secrets.token_bytes(32)
 
 
 def _otp_digest(request_id, recipient: str, code: str) -> str:
-    msg = f"{request_id}:{recipient.lower()}:email_verification:{code}".encode("utf-8")
+    msg = f"{request_id}:{recipient.lower()}:email_verification:{code}".encode()
     return hmac.new(_otp_secret(), msg, hashlib.sha256).hexdigest()
 
 
