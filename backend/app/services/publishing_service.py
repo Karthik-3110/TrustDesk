@@ -102,7 +102,7 @@ def activate_version(db, doc, version, actor, publish):
     from app.services.risk_engine import for_publication
 
     if publish and not for_publication(version.security_report):
-        raise HTTPException(409, "Rescan and review privacy findings before publication.")
+        raise HTTPException(409, "Rescan this version before publication.")
     if publish and (
         doc.origin != "member"
         or doc.archived
