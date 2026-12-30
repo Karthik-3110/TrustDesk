@@ -1,226 +1,208 @@
-import logging
-import re
-import threading
-import warnings
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
+"""Offline advisory detector. Only publish a fully validated runtime."""
 
-import joblib
+import hashlib
+import json
+import logging
+import math
+import threading
+import time
+from dataclasses import dataclass
 
 from app.core.config import settings
 
-logger = logging.getLogger("trustdesk.sentinel")
-
-
-class SentinelModelError(RuntimeError):
-    """Raised when the Sentinel ML model is missing, corrupted, or unusable."""
+VERSION = "sentinel_distilbert_v3_1"
+REVIEW = "Potential prompt injection detected. This document requires security review."
+logger = logging.getLogger("uvicorn.error")
+# Bind the release name to these local weights, including when older exports
+# have identical architecture and label metadata.
+WEIGHTS_SHA256 = "e016ead4a64449a16c4f034f0611bf6f4b19d79cf793e0438029ea85cab8fd98"
 
 
 @dataclass(frozen=True)
-class SentinelPrediction:
-    predicted_label: str
-    safe_probability: float
-    suspicious_probability: float
-    risk_level: str
-    model_version: str
+class Candidate:
+    threshold: float
+    max_tokens: int
+    chunk_chars: int
+    overlap: int
+
+    @classmethod
+    def read(cls, path):
+        data = json.loads((path / "review_candidate.json").read_text(encoding="utf8"))
+        expected = {
+            "model": VERSION,
+            "positive_label": 1,
+            "max_tokens": 512,
+            "chunk_chars": 800,
+            "overlap": 100,
+            "production_approved": False,
+        }
+        for name, value in expected.items():
+            if type(data[name]) is not type(value) or data[name] != value:
+                raise ValueError(f"Incompatible candidate field {name}")
+        threshold = data["candidate_review_threshold"]
+        if type(threshold) is not float or not 0 < threshold < 1:
+            raise ValueError("Invalid candidate review threshold")
+        return cls(threshold, data["max_tokens"], data["chunk_chars"], data["overlap"])
 
 
 class SentinelService:
-    """Loads and serves the trained Sentinel TF-IDF + LogisticRegression pipeline."""
-
-    def __init__(self) -> None:
+    def __init__(self):
         self._lock = threading.Lock()
-        self._model: Any = None
-        self._load_error: str | None = None
-        self._model_path: Path = settings.sentinel_model_path
+        self._model = None
+        self.candidate = None
+        self.load_error = None
 
     @property
-    def is_loaded(self) -> bool:
-        return self._model is not None and self._load_error is None
+    def is_loaded(self):
+        return self._model is not None
 
-    @property
-    def load_error(self) -> str | None:
-        return self._load_error
-
-    def load_model(self, model_path: Path | None = None) -> None:
-        """Load the joblib model pipeline once during application startup."""
-        target_path = (model_path or settings.sentinel_model_path).resolve()
+    def load_model(self):
         with self._lock:
-            if self.is_loaded and self._model_path == target_path:
+            if self.is_loaded:
                 return
-            self._model_path = target_path
-            self._model = None
-            self._load_error = None
-
-            if not target_path.is_file():
-                self._load_error = f"Sentinel model file not found at {target_path.name}."
-                logger.error("Sentinel model file not found: %s", target_path)
-                return
-
+            logger.info("[Sentinel] Initializing local model")
+            path = settings.sentinel_model_path
             try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    loaded = joblib.load(target_path)
-
-                if not hasattr(loaded, "predict_proba"):
-                    raise ValueError("Loaded model does not implement predict_proba().")
-
-                classes = list(getattr(loaded, "classes_", []))
-                if 0 not in classes or 1 not in classes:
-                    raise ValueError(
-                        f"Unexpected model classes {classes}; expected binary [0, 1]."
-                    )
-
-                self._model = loaded
-                logger.info(
-                    "Sentinel model '%s' loaded successfully from %s.",
-                    settings.sentinel_model_version,
-                    target_path.name,
+                cfg = Candidate.read(path)
+                for name in (
+                    "config.json",
+                    "tokenizer.json",
+                    "tokenizer_config.json",
+                    "model.safetensors",
+                ):
+                    if not (path / name).is_file():
+                        raise FileNotFoundError(name)
+                with (path / "model.safetensors").open("rb") as weights:
+                    if (
+                        hashlib.file_digest(weights, "sha256").hexdigest()
+                        != WEIGHTS_SHA256
+                    ):
+                        raise ValueError("Unexpected model weights")
+                import torch
+                from transformers import (
+                    AutoModelForSequenceClassification,
+                    AutoTokenizer,
                 )
-            except Exception as exc:
-                self._model = None
-                self._load_error = f"Failed to load Sentinel model: {type(exc).__name__}."
-                logger.exception("Sentinel model loading failed.")
 
-    @staticmethod
-    def preprocess_text(text: str) -> str:
-        """Normalize whitespace while preserving token structure for TfidfVectorizer."""
-        if not text:
-            return ""
-        cleaned = re.sub(r"\s+", " ", text).strip()
-        return cleaned
+                device = settings.sentinel_device
+                if device == "auto":
+                    device = "cuda" if torch.cuda.is_available() else "cpu"
+                tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
+                model, info = AutoModelForSequenceClassification.from_pretrained(
+                    path,
+                    local_files_only=True,
+                    use_safetensors=True,
+                    dtype=torch.float32,
+                    output_loading_info=True,
+                )
+                c = model.config
+                if (
+                    any(info.values())
+                    or type(model).__name__ != "DistilBertForSequenceClassification"
+                    or c.architectures != ["DistilBertForSequenceClassification"]
+                    or c.id2label != {0: "BENIGN", 1: "INJECTION"}
+                    or c.label2id != {"BENIGN": 0, "INJECTION": 1}
+                    or c.max_position_embeddings != cfg.max_tokens
+                    or len(tokenizer) != model.get_input_embeddings().num_embeddings
+                    or tokenizer.model_max_length != cfg.max_tokens
+                    or tokenizer.pad_token_id != c.pad_token_id
+                    or tokenizer("hello world")["input_ids"] != [101, 7592, 2088, 102]
+                ):
+                    raise ValueError("Incompatible weights, labels or tokenizer")
+                model.to(device).eval()
+                self.device = device
+                self.tokenizer = tokenizer
+                self.candidate = cfg
+                self._model = model
+                self.load_error = None
+                logger.info(
+                    "[Sentinel] Model loaded successfully: %s / DistilBERT / %s / FP32 / maximum tokens %d / chunk size %d / overlap %d / review threshold %s",
+                    VERSION,
+                    device.upper(),
+                    cfg.max_tokens,
+                    cfg.chunk_chars,
+                    cfg.overlap,
+                    cfg.threshold,
+                )
+            except Exception as exc:  # noqa: BLE001 - fail readiness on any loader failure
+                self.load_error = type(exc).__name__
+                logger.error(
+                    "[Sentinel] Local model unavailable (%s). Check export files and configuration.",
+                    self.load_error,
+                )
 
-    def predict_text(self, text: str) -> SentinelPrediction:
-        """Classify a single text segment using actual model probabilities."""
-        if not self.is_loaded:
-            raise SentinelModelError(
-                self._load_error or "Sentinel model is not loaded."
-            )
+    def _scores(self, chunks):
+        import torch
 
-        cleaned = self.preprocess_text(text)
-        if not cleaned:
-            return SentinelPrediction(
-                predicted_label="Requires Review",
-                safe_probability=0.0,
-                suspicious_probability=0.0,
-                risk_level="REVIEW",
-                model_version=settings.sentinel_model_version,
-            )
+        size = settings.sentinel_batch_size
+        scores = []
+        with torch.inference_mode():
+            for start in range(0, len(chunks), size):
+                batch = [x["text"] for x in chunks[start : start + size]]
+                inputs = self.tokenizer(
+                    batch,
+                    truncation=True,
+                    max_length=self.candidate.max_tokens,
+                    padding=True,
+                    return_token_type_ids=False,
+                    return_tensors="pt",
+                )
+                if (inputs["attention_mask"].sum(dim=1) <= 2).any():
+                    raise ValueError("Empty token sequence")
+                outputs = self._model(**inputs.to(self.device))
+                probabilities = torch.softmax(outputs.logits.float(), dim=-1)
+                scores.extend(probabilities[:, 1].tolist())
+        return scores
 
-        try:
-            classes = list(self._model.classes_)
-            idx_safe = classes.index(0)
-            idx_suspicious = classes.index(1)
-            probs = self._model.predict_proba([cleaned])[0]
-            safe_prob = round(float(probs[idx_safe]), 4)
-            suspicious_prob = round(float(probs[idx_suspicious]), 4)
-        except Exception as exc:
-            logger.exception("Sentinel prediction failed.")
-            raise SentinelModelError(
-                f"Sentinel inference failed: {type(exc).__name__}."
-            ) from exc
-
-        if suspicious_prob >= settings.sentinel_threshold:
-            predicted_label = "Suspicious"
-            risk_level = "HIGH"
-        elif suspicious_prob >= settings.sentinel_review_threshold:
-            predicted_label = "Requires Review"
-            risk_level = "REVIEW"
-        else:
-            predicted_label = "Safe"
-            risk_level = "LOW"
-
-        return SentinelPrediction(
-            predicted_label=predicted_label,
-            safe_probability=safe_prob,
-            suspicious_probability=suspicious_prob,
-            risk_level=risk_level,
-            model_version=settings.sentinel_model_version,
-        )
-
-    def scan_chunks(self, chunks: list[dict[str, Any]]) -> dict[str, Any]:
-        """
-        Classify each extracted chunk and aggregate document-level risk.
-        Uses highest-risk chunks rather than blindly averaging probabilities.
-        """
-        if not chunks:
-            return {
-                "scan_status": "requires_review",
-                "risk_level": "REVIEW",
-                "safe_probability": None,
-                "suspicious_probability": None,
-                "model_version": settings.sentinel_model_version,
-                "screening_summary": "No readable text could be extracted; manual review required.",
-                "suspicious_chunks": [],
+    def scan_chunks(self, chunks):
+        if (
+            not self.is_loaded
+            or not chunks
+            or any(not x["text"].strip() for x in chunks)
+        ):
+            raise RuntimeError("Incomplete Sentinel input")
+        start = time.monotonic()
+        scores = self._scores(chunks)
+        if len(scores) != len(chunks) or not all(
+            math.isfinite(x) and 0 <= x <= 1 for x in scores
+        ):
+            raise ValueError("Incomplete Sentinel scores")
+        cfg = self.candidate
+        peak = max(scores)
+        review = peak >= cfg.threshold
+        details = [
+            {
+                "chunk_index": c["chunk_index"],
+                "page": c["page"],
+                "suspicious_probability": p,
             }
-
-        if not self.is_loaded:
-            raise SentinelModelError(
-                self._load_error or "Sentinel model is not loaded."
-            )
-
-        chunk_results: list[dict[str, Any]] = []
-        highest_suspicious_prob = -1.0
-        corresponding_safe_prob = 0.0
-        suspicious_chunks: list[dict[str, Any]] = []
-        review_chunks: list[dict[str, Any]] = []
-
-        for chunk in chunks:
-            pred = self.predict_text(chunk["text"])
-            item = {
-                "chunk_index": chunk["chunk_index"],
-                "page": chunk.get("page"),
-                "char_count": len(chunk["text"]),
-                "predicted_label": pred.predicted_label,
-                "safe_probability": pred.safe_probability,
-                "suspicious_probability": pred.suspicious_probability,
-                "risk_level": pred.risk_level,
-            }
-            chunk_results.append(item)
-
-            if pred.suspicious_probability > highest_suspicious_prob:
-                highest_suspicious_prob = pred.suspicious_probability
-                corresponding_safe_prob = pred.safe_probability
-
-            if pred.risk_level == "HIGH":
-                suspicious_chunks.append(item)
-            elif pred.risk_level == "REVIEW":
-                review_chunks.append(item)
-
-        if suspicious_chunks:
-            scan_status = "suspicious"
-            risk_level = "HIGH"
-            summary = (
-                f"Flagged {len(suspicious_chunks)} of {len(chunk_results)} chunk(s) "
-                f"as suspicious (peak suspicious probability {highest_suspicious_prob:.2f})."
-            )
-            flagged_refs = suspicious_chunks[:10]
-        elif review_chunks:
-            scan_status = "requires_review"
-            risk_level = "REVIEW"
-            summary = (
-                f"{len(review_chunks)} of {len(chunk_results)} chunk(s) fell in the "
-                f"review band (peak suspicious probability {highest_suspicious_prob:.2f})."
-            )
-            flagged_refs = review_chunks[:10]
-        else:
-            scan_status = "safe"
-            risk_level = "LOW"
-            summary = (
-                f"Scanned {len(chunk_results)} chunk(s); no suspicious patterns flagged "
-                f"(peak suspicious probability {highest_suspicious_prob:.2f})."
-            )
-            flagged_refs = []
-
+            for c, p in zip(chunks, scores, strict=True)
+        ]
+        flagged = [x for x in details if x["suspicious_probability"] >= cfg.threshold]
         return {
-            "scan_status": scan_status,
-            "risk_level": risk_level,
-            "safe_probability": corresponding_safe_prob,
-            "suspicious_probability": highest_suspicious_prob,
-            "model_version": settings.sentinel_model_version,
-            "screening_summary": summary,
-            "suspicious_chunks": flagged_refs,
+            "scan_status": "requires_review" if review else "safe",
+            "risk_level": "REVIEW" if review else "LOW",
+            "model_version": VERSION,
+            "safe_probability": 1 - peak,
+            "suspicious_probability": peak,
+            "screening_summary": REVIEW
+            if review
+            else "Prompt injection screening passed.",
+            "suspicious_chunks": flagged,
+            "diagnostics": {
+                "chunks": details,
+                "flagged_count": len(flagged),
+                "chunk_count": len(details),
+                "review_threshold": cfg.threshold,
+                "max_tokens": cfg.max_tokens,
+                "chunk_chars": cfg.chunk_chars,
+                "overlap": cfg.overlap,
+                "architecture": "DistilBERT",
+                "result": "PROMPT_INJECTION_REVIEW"
+                if review
+                else "PROMPT_INJECTION_PASSED",
+                "duration_ms": round((time.monotonic() - start) * 1000),
+            },
         }
 
 
