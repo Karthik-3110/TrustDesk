@@ -2,9 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from unittest.mock import Mock
 
-import pytest
-from test_document_workflows import pdf
-from test_document_workflows import workspace as workspace  # noqa: PLC0414 - pytest fixture
+from document_helpers import BASE, SAFE, action, draft, pdf, publish, upload
 
 from app.api.exchange import now
 from app.db.database import SessionLocal
@@ -14,97 +12,7 @@ from app.db.models import (
     Membership,
     RequestInvite,
     Tenant,
-    User,
 )
-
-BASE = "/api/exchange"
-SAFE = pdf(
-    "Annual leave policy for staff. Employees receive twenty days of annual leave."
-)
-
-
-@pytest.fixture
-def flow(workspace, monkeypatch):
-    client, h, org = workspace
-    out = Mock()
-    monkeypatch.setattr("app.api.exchange.send_mail", out)
-    path = BASE + "/organizations/" + org["organization_id"]
-
-    def call(url, role="owner", body=None, status=None, method=None, **kwargs):
-        response = client.request(
-            method or ("POST" if body is not None or kwargs else "GET"),
-            url,
-            headers=h[role],
-            json=body,
-            **kwargs,
-        )
-        assert response.status_code == status if status else response.is_success, (
-            url,
-            response.status_code,
-            response.text[:500],
-        )
-        return response.json()
-
-    with SessionLocal.begin() as db:
-        t = db.get(Tenant, org["tenant_id"])
-        t.public_discoverable = t.public_portal_enabled = True
-        seed = db.get(User, t.created_by_user_id).firebase_uid.removesuffix("owner")
-        users = {
-            u.full_name: u.id
-            for u in db.query(User).filter(User.firebase_uid.startswith(seed))
-        }
-        call.client = client
-        call.email = db.get(User, users["guest"]).email
-        call.owner = users["owner"]
-        call.tid = t.id
-    req = {"name": "Resume", "mb": 1, "files": 1, "formats": ["pdf"]}
-    body = {
-        "title": "Exchange " + seed,
-        "category": "Recruitment",
-        "description": "Apply here",
-        "visibility": "PUBLIC",
-        "deadline": (now() + timedelta(days=2)).isoformat(),
-        "requirements": [req, {**req, "name": "Certificate", "required": False}],
-    }
-    call.mail = out
-    return call, path, body
-
-
-def publish(c, path, body):
-    rid = c(path + "/requests?release=true", body=body)["id"]
-    return BASE + f"/apply/{rid}"
-
-
-def draft(c, url, user="guest"):
-    return BASE + "/mine/" + str(c(url + "/start", user, {})["id"])
-
-
-def upload(
-    c,
-    url,
-    role="guest",
-    idx=0,
-    content=SAFE,
-    name="file.pdf",
-    replace=None,
-    status=None,
-):
-    data = {"requirement": idx, "version": c(url, role)["version"]}
-    if replace:
-        data["replace"] = replace
-    return c(
-        url + "/upload",
-        role,
-        status=status,
-        data=data,
-        files={"file": (name, content, "application/pdf")},
-    )
-
-
-def action(c, path, key, user="owner", status=None, **fields):
-    return c(
-        path + "/" + key, user, dict(version=c(path, user)["version"], **fields), status
-    )
 
 
 def test_requests(flow):
