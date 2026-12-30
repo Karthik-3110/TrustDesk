@@ -1,3 +1,4 @@
+import { categoriesByType } from './Builder'
 import { Validation, SecurityReport } from '../documents/SecurityReport'
 import { useState, useEffect } from 'react'
 import { Link, useParams, useNavigate, useLocation } from 'react-router-dom'
@@ -65,6 +66,7 @@ export function Apply() {
       ) : (
         data?.status === 'OPEN' && (
           <button
+            type="button"
             disabled={t.busy}
             className="btn primary"
             onClick={() =>
@@ -138,8 +140,23 @@ function SecurePreview({ url, d }) {
     </div>
   )
 }
-function Attachment({ d, url, reviewing, act, children }) {
-  const [reasonError, reason] = useState(false)
+function Attachment({
+  d,
+  url,
+  actions = [],
+  history,
+  act,
+  children,
+  securityReview,
+  feedbackStatus,
+  due,
+}) {
+  const [category, choose] = useState('')
+  const [replacing, replace] = useState(false)
+  const entries = history.filter(
+    (e) => e.file === d.id && (e.feedback || e.confirmed_type),
+  )
+  const allowed = (x) => actions.includes(x)
   const [open, toggle] = useState(false),
     [feedback, write] = useState('')
   return (
@@ -171,10 +188,33 @@ function Attachment({ d, url, reviewing, act, children }) {
           <SecurityReport file={d} />
         </details>
       )}
-      {d.feedback && <p>{d.feedback}</p>}
+      {entries.map((e) => (
+        <div key={e.id}>
+          <small>
+            {e.reviewer} · {date(e.at)} · v{d.version}
+          </small>
+          {e.confirmed_type && (
+            <p>Reviewer confirmed {categoriesByType[e.confirmed_type]}</p>
+          )}
+          {e.feedback && <p>{e.feedback}</p>}
+        </div>
+      ))}
+      {!entries.length && d.feedback && <p>{d.feedback}</p>}
+      {d.current && d.decision === 'REPLACEMENT_REQUIRED' && (
+        <p>Awaiting applicant replacement.</p>
+      )}
+      {d.current && d.locked && d.version > 1 && d.decision === 'PENDING' && (
+        <p>New version received.</p>
+      )}
+      {securityReview && d.current && d.security === 'REVIEW' && (
+        <Link className="link" to="/organization/incoming/security">
+          Open security review
+        </Link>
+      )}
       {cleared(d) ? (
         <>
           <button
+            type="button"
             className="btn justify-self-start"
             onClick={() => toggle(!open)}
           >
@@ -189,49 +229,155 @@ function Attachment({ d, url, reviewing, act, children }) {
             : 'Unable to use this file. Replace it with a readable, safe document.'}
         </p>
       )}
-      {reviewing && d.current && (
+      {allowed('confirm_type') && (
+        <div className="actions">
+          <select
+            className="control"
+            aria-label="Actual document type"
+            value={category}
+            onChange={(e) => choose(e.target.value)}
+          >
+            <option value="">Select actual type</option>
+            {Object.entries(categoriesByType)
+              .filter(([k]) => k !== 'ANY_TYPE')
+              .map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+          </select>
+          <button
+            type="button"
+            className="btn"
+            disabled={!category}
+            onClick={() =>
+              act('confirm_type', { file: d.id, confirmed_type: category })
+            }
+          >
+            Confirm type
+          </button>
+        </div>
+      )}
+      {allowed('feedback') && (
         <>
           <label className="field">
             Document feedback
-            <input
+            <textarea
               value={feedback}
-              aria-invalid={reasonError}
-              id={'reason-' + d.id}
-              onChange={(e) => {
-                write(e.target.value)
-                reason(false)
-              }}
               maxLength={4000}
+              onChange={(e) => write(e.target.value)}
             />
-            {reasonError && (
-              <small role="alert">
-                Explain the replacement in at least five characters.
-              </small>
-            )}
           </label>
+          {feedback && !feedback.trim() && (
+            <small role="alert">Enter document feedback.</small>
+          )}
           <div className="actions">
-            {[
-              ['accept', 'Accept document'],
-              ['replace', 'Request replacement'],
-              ['feedback', 'Add feedback'],
-            ].map(([x, label]) => (
+            {allowed('accept') && (
               <button
-                key={x}
+                type="button"
                 className="btn"
-                onClick={() => {
-                  if (x === 'replace' && feedback.trim().length < 5) {
-                    reason(true)
-                    document.getElementById('reason-' + d.id)?.focus()
-                    return
-                  }
-                  act(x, { file: d.id, feedback })
-                }}
+                onClick={() => act('accept', { file: d.id })}
               >
-                {label}
+                {feedbackStatus?.pending === 'accept'
+                  ? 'Accepting...'
+                  : 'Accept document'}
               </button>
-            ))}
+            )}
+            {allowed('reopen') && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => act('reopen', { file: d.id })}
+              >
+                Reopen review
+              </button>
+            )}
+            {allowed('replace') && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => replace(true)}
+              >
+                Request replacement
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn"
+              disabled={!feedback.trim()}
+              onClick={() =>
+                act('feedback', { file: d.id, feedback }, () => write(''))
+              }
+            >
+              {feedbackStatus?.pending === 'feedback'
+                ? 'Saving...'
+                : 'Add feedback'}
+            </button>
           </div>
+          {replacing && (
+            <dialog
+              ref={(el) => {
+                if (el && !el.open) el.showModal()
+              }}
+              onCancel={() => replace(false)}
+              className="panel stack m-auto max-w-md"
+            >
+              <h3>Request a replacement for {d.filename}?</h3>
+              <p>
+                The applicant will receive this reason and can replace this file
+                only.
+              </p>
+              {due && <p>Correction deadline {date(due)}</p>}
+              <label className="field">
+                Replacement reason
+                <textarea
+                  maxLength={4000}
+                  value={feedback}
+                  onChange={(e) => write(e.target.value)}
+                />
+              </label>
+              {feedback.trim().length < 5 && (
+                <small>Explain the reason in at least five characters.</small>
+              )}
+              {feedbackStatus?.error && (
+                <p role="alert">{feedbackStatus.error}</p>
+              )}
+              <div className="actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => replace(false)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={feedback.trim().length < 5}
+                  onClick={() =>
+                    act(
+                      'replace',
+                      { file: d.id, feedback, due: iso(due) },
+                      () => replace(false),
+                    )
+                  }
+                >
+                  {feedbackStatus?.pending === 'replace'
+                    ? 'Requesting...'
+                    : 'Confirm replacement'}
+                </button>
+              </div>
+            </dialog>
+          )}
         </>
+      )}
+      {feedbackStatus?.message && (
+        <p role="status" className="text-success">
+          {feedbackStatus.message}
+        </p>
+      )}
+      {feedbackStatus?.error && !replacing && (
+        <p role="alert">{feedbackStatus.error}</p>
       )}
       {children}
     </div>
@@ -239,12 +385,24 @@ function Attachment({ d, url, reviewing, act, children }) {
 }
 
 export function Application({ staff = false }) {
+  const { id } = useParams()
+  const { activeOrganization: org } = useOrganization()
+  return (
+    <Submission
+      key={(staff ? org.organization_id : 'mine') + '-' + id}
+      staff={staff}
+    />
+  )
+}
+
+function Submission({ staff }) {
   const { id } = useParams(),
     { activeOrganization: org } = useOrganization(),
     nav = useNavigate(),
     t = useTask()
   const url = (staff ? orgPath(org) + '/incoming/' : base + '/mine/') + id
-  const resource = useResource(url, t.rev),
+  const [operation, report] = useState(null)
+  const resource = useResource(url, t.rev, 0, true),
     s = resource.data
   const [rejectError, markReject] = useState(false)
   const [profile, set] = useState({}),
@@ -273,18 +431,17 @@ export function Application({ staff = false }) {
           correction &&
           s.due &&
           +new Date(s.due) > Date.now())),
-    reviewing = staff && s.status === 'UNDER_REVIEW'
+    reviewing = staff && s.review.reviewing
   const files = (i) => s.files.filter((d) => d.requirement === i && d.current)
   const needed = r.requirements.filter((d) => d.required).length
   const ready = (d) => cleared(d) && d.decision !== 'REPLACEMENT_REQUIRED'
   const count = r.requirements.filter(
     (d, i) => d.required && files(i).length && files(i).every(ready),
   ).length
-  const valid =
-    count === needed && s.files.filter((d) => d.current).every(ready)
+  const valid = s.eligibility?.eligible
   const values = { message: s.message, phone: s.phone, ...profile }
   const phoneError = !/^[0-9+() .-]*$/.test(values.phone)
-  function act(x, extra = {}) {
+  function act(x, extra = {}, onSuccess) {
     if (x === 'reject' && feedback.trim().length < 5) {
       markReject(true)
       document.getElementById('rejection')?.focus()
@@ -296,34 +453,76 @@ export function Application({ staff = false }) {
     }
     if (
       ['withdraw', 'reject', 'approve', 'corrections'].includes(x) &&
-      !confirm(
-        extra.accept_remaining
-          ? 'Accept all remaining eligible documents and approve this submission?'
-          : 'Confirm ' + x + ' for ' + s.code + '?',
-      )
+      !confirm('Confirm ' + x + ' for ' + s.code + '?')
     )
       return
-    t.run(async () => {
-      const data = staff
-        ? { notes, feedback, ...extra }
-        : { ...values, confirm: confirmed }
-      await api.post(url + '/' + x, { version: s.version, ...data })
-      if (['submit', 'resubmit'].includes(x)) complete(true)
-      if (staff) {
-        write('')
-        note('')
-      }
-    }, 'Changes saved.')
+    const message =
+      {
+        feedback: 'Feedback added successfully.',
+        accept: 'Document accepted successfully.',
+        replace: 'Replacement requested.',
+        reopen: 'Document review reopened.',
+        confirm_type: 'Document type confirmed.',
+        approve: 'Submission approved successfully.',
+        reject: 'Submission rejected.',
+        start: 'Review started.',
+        assign: 'Reviewer assigned.',
+      }[x] || 'Changes saved.'
+    t.run(
+      async () => {
+        report({ file: extra.file, pending: x })
+        try {
+          const data = staff
+            ? {
+                ...(['reject', 'approve', 'corrections'].includes(x)
+                  ? { notes, feedback }
+                  : {}),
+                ...extra,
+              }
+            : { ...values, confirm: confirmed }
+          const result = await api.post(url + '/' + x, {
+            version: s.version,
+            ...data,
+          })
+          if (staff) resource.replace(result.data)
+          if (['submit', 'resubmit'].includes(x)) {
+            resource.replace({
+              ...s,
+              ...result.data,
+              eligibility: {
+                eligible: false,
+                message: 'Application submitted successfully.',
+              },
+            })
+            complete(true)
+          }
+          onSuccess?.()
+          report({ file: extra.file, message })
+        } catch (err) {
+          report({ file: extra.file, error: err.message })
+          throw err
+        }
+      },
+      extra.file ? '' : message,
+      !staff,
+    )
   }
   function upload(file, i, d, old) {
     if (!file || t.busy) return
     t.run(async () => {
-      if (
-        !d.formats.includes(file.name.split('.').pop().toLowerCase()) ||
-        !file.size ||
-        file.size > d.mb * 1048576
-      )
-        throw Error('Check the accepted formats and size for ' + d.name + '.')
+      if (!file.size) throw Error('This file is empty.')
+      if (file.size > d.mb * 1048576)
+        throw Error(
+          'File exceeds the ' + d.mb + ' MB limit for ' + d.name + '.',
+        )
+      if (!d.formats.includes(file.name.split('.').pop().toLowerCase()))
+        throw Error(
+          'Accepted formats for ' +
+            d.name +
+            ' are ' +
+            d.formats.join(', ').toUpperCase() +
+            '.',
+        )
       const progress = crypto.randomUUID(),
         form = new FormData()
       for (const [k, v] of Object.entries({
@@ -375,10 +574,10 @@ export function Application({ staff = false }) {
       }
     }, 'File processed. Check its Sentinel status below.')
   }
-  if (success)
+  if (success && s.status !== 'DRAFT' && !correction)
     return (
       <section className="page stack">
-        <h1>Your documents have been submitted successfully.</h1>
+        <h1>Application submitted successfully.</h1>
         <article className="panel stack">
           <strong>
             {s.code} · {r.title}
@@ -388,6 +587,7 @@ export function Application({ staff = false }) {
           </p>
           <Badge value={s.status} />
           <button
+            type="button"
             className="btn primary"
             onClick={() => {
               complete(false)
@@ -416,6 +616,25 @@ export function Application({ staff = false }) {
         {staff && ' · Reviewer ' + (s.reviewer || 'unassigned')}
       </small>
       {t.notice}
+      {operation?.pending && <p role="status">Saving changes...</p>}
+      {resource.error && <p role="alert">{resource.error}</p>}
+      {(resource.error ||
+        t.error ||
+        (!staff &&
+          s.files.some((d) => d.current && d.security === 'REVIEW'))) && (
+        <button
+          type="button"
+          className="btn"
+          disabled={t.busy || resource.loading}
+          onClick={t.refresh}
+        >
+          Refresh status
+        </button>
+      )}
+      {resource.loading && <p role="status">Updating application...</p>}
+      {!staff && !editing && s.eligibility?.message && (
+        <p>{s.eligibility.message}</p>
+      )}
       <Preview r={r} short />
       {editing && (
         <small>
@@ -433,8 +652,9 @@ export function Application({ staff = false }) {
           <h2>Corrections requested</h2>
           <p>
             {
-              s.history.filter((e) => e.action === 'corrections').at(-1)
-                ?.feedback
+              s.history
+                .filter((e) => ['corrections', 'replace'].includes(e.action))
+                .at(-1)?.feedback
             }
           </p>
           <p>
@@ -444,7 +664,7 @@ export function Application({ staff = false }) {
           </p>
         </div>
       )}
-      <fieldset disabled={t.busy} className="stack min-w-0">
+      <fieldset disabled={t.busy || resource.loading} className="stack min-w-0">
         <div className="panel stack">
           <h2>Applicant information</h2>
           <p>
@@ -502,6 +722,7 @@ export function Application({ staff = false }) {
                     ))}
                   </select>
                   <button
+                    type="button"
                     className="btn"
                     disabled={!reviewer}
                     onClick={() => act('assign', { reviewer })}
@@ -510,8 +731,12 @@ export function Application({ staff = false }) {
                   </button>
                 </>
               )}
-              {!reviewing && (
-                <button className="btn primary" onClick={() => act('start')}>
+              {s.review.can_start && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => act('start')}
+                >
                   Start review
                 </button>
               )}
@@ -553,7 +778,11 @@ export function Application({ staff = false }) {
                     key={x.id}
                     d={x}
                     url={url}
-                    reviewing={reviewing}
+                    actions={s.review?.actions[x.id]}
+                    securityReview={s.review?.security}
+                    history={s.history}
+                    due={due}
+                    feedbackStatus={operation?.file === x.id ? operation : null}
                     act={act}
                   >
                     {x.refresh_type &&
@@ -561,6 +790,7 @@ export function Application({ staff = false }) {
                         s.status,
                       ) && (
                         <button
+                          type="button"
                           className="btn"
                           disabled={t.busy}
                           onClick={() =>
@@ -590,6 +820,7 @@ export function Application({ staff = false }) {
                         s.status,
                       ) && (
                         <button
+                          type="button"
                           className="btn"
                           disabled={t.busy}
                           onClick={() =>
@@ -616,6 +847,7 @@ export function Application({ staff = false }) {
                           {!x.locked &&
                             (x.security === 'FAILED' || !x.validation) && (
                               <button
+                                type="button"
                                 disabled={t.busy}
                                 className="btn"
                                 onClick={() =>
@@ -635,6 +867,7 @@ export function Application({ staff = false }) {
                             )}
                           {!x.locked && (
                             <button
+                              type="button"
                               className="btn justify-self-start"
                               onClick={() =>
                                 confirm('Remove this file?') &&
@@ -667,10 +900,11 @@ export function Application({ staff = false }) {
         })}
         {editing && !review && (
           <div className="actions">
-            <button className="btn" onClick={() => act('save')}>
+            <button type="button" className="btn" onClick={() => act('save')}>
               Save Draft
             </button>
             <button
+              type="button"
               className="btn"
               onClick={() =>
                 t.run(async () => {
@@ -685,6 +919,7 @@ export function Application({ staff = false }) {
               Continue Later
             </button>
             <button
+              type="button"
               className="btn primary"
               disabled={!valid || phoneError}
               onClick={() => {
@@ -692,23 +927,9 @@ export function Application({ staff = false }) {
                 window.scrollTo(0, 0)
               }}
             >
-              {s.files.some(
-                (x) =>
-                  x.current &&
-                  x.validation?.expected_type &&
-                  x.validation.expected_type !== 'ANY_TYPE' &&
-                  ['UNCERTAIN', 'MISMATCH', 'UNAVAILABLE'].includes(
-                    x.validation?.match_status,
-                  ),
-              )
-                ? 'Continue for manual review'
-                : 'Review Application'}
+              Review Application
             </button>
-            <small>
-              {valid
-                ? 'Ready for submission'
-                : 'Complete all required uploads and resolve security checks.'}
-            </small>
+            <small>{s.eligibility.message}</small>
           </div>
         )}
         {editing && review && (
@@ -729,6 +950,7 @@ export function Application({ staff = false }) {
             </label>
             <div className="actions">
               <button
+                type="button"
                 className="btn"
                 onClick={() => {
                   show(false)
@@ -738,11 +960,16 @@ export function Application({ staff = false }) {
                 Back
               </button>
               <button
+                type="button"
                 className="btn primary"
                 disabled={!confirmed || !valid}
                 onClick={() => act(correction ? 'resubmit' : 'submit')}
               >
-                {correction ? 'Resubmit Documents' : 'Submit Application'}
+                {s.eligibility.manual
+                  ? 'Submit for manual review'
+                  : correction
+                    ? 'Resubmit Documents'
+                    : 'Submit application'}
               </button>
             </div>
           </div>
@@ -755,10 +982,28 @@ export function Application({ staff = false }) {
             'CORRECTION_REQUESTED',
             'RESUBMITTED',
           ].includes(s.status) && (
-            <button className="btn" onClick={() => act('withdraw')}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => act('withdraw')}
+            >
               Withdraw application
             </button>
           )}
+        {staff && (
+          <div className="panel stack">
+            <h2>Document review progress</h2>
+            <p>
+              Required documents {s.review.required} · Accepted documents{' '}
+              {s.review.accepted} · Pending review {s.review.pending} ·
+              Replacement required {s.review.replacements}
+            </p>
+            {s.review.approval_reason &&
+              ['UNDER_REVIEW', 'SUBMITTED', 'RESUBMITTED'].includes(
+                s.status,
+              ) && <p>{s.review.approval_reason}</p>}
+          </div>
+        )}
         {reviewing && (
           <div className="panel stack">
             <h2>Final decision</h2>
@@ -799,24 +1044,30 @@ export function Application({ staff = false }) {
               </label>
             )}
             <div className="actions">
-              <button className="btn primary" onClick={() => act('approve')}>
-                Approve Submission
-              </button>
               <button
-                className="btn"
-                onClick={() => act('approve', { accept_remaining: true })}
+                type="button"
+                className="btn primary"
+                disabled={!s.review.can_approve}
+                onClick={() => act('approve')}
               >
-                Accept remaining eligible documents and approve
+                {operation?.pending === 'approve'
+                  ? 'Approving...'
+                  : 'Approve Submission'}
               </button>
-              {r.resubmit && (
+              {s.review.replacements > 0 && (
                 <button
+                  type="button"
                   className="btn"
                   onClick={() => act('corrections', { due: iso(due) })}
                 >
-                  Request Corrections
+                  Send pending corrections
                 </button>
               )}
-              <button className="btn" onClick={() => act('reject')}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => act('reject')}
+              >
                 Reject Submission
               </button>
             </div>
@@ -871,7 +1122,7 @@ export function Security() {
           <small>
             {d.model} · {d.risk}
           </small>
-          <button className="btn" onClick={() => select(d.id)}>
+          <button type="button" className="btn" onClick={() => select(d.id)}>
             Inspect text
           </button>
           {id === d.id && (
@@ -885,6 +1136,7 @@ export function Security() {
                   <div className="actions">
                     {['clear', 'block'].map((x) => (
                       <button
+                        type="button"
                         className="btn capitalize"
                         key={x}
                         disabled={t.busy}
