@@ -48,13 +48,6 @@ export async function deleteOrganizationDocument(organizationId, documentId) {
   )
 }
 
-export async function fetchDocumentVersions(organizationId, documentId) {
-  const response = await apiClient.get(
-    `/api/organizations/${organizationId}/documents/${documentId}/versions`,
-  )
-  return response.data
-}
-
 export async function uploadDocumentVersion(
   organizationId,
   documentId,

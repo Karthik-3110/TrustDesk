@@ -1,4 +1,4 @@
-import { createContext, useCallback, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../hooks/useAuth'
 import {
   acceptMyInvitationApi,
@@ -6,7 +6,6 @@ import {
   rejectMyInvitationApi,
 } from '../services/api/invitations'
 import {
-  createOrganizationApi,
   fetchOrganizations,
   updateOrganizationApi,
 } from '../services/api/organizations'
@@ -22,7 +21,6 @@ export const OrganizationContext = createContext({
   refreshInvitations: async () => {},
   acceptInvitation: async () => {},
   rejectInvitation: async () => {},
-  createOrganization: async () => {},
   updateOrganization: async () => {},
 })
 
@@ -43,18 +41,23 @@ function WorkspaceState({ children }) {
   const [error, setError] = useState(null)
   const [invitationError, setInvitationError] = useState(null)
 
+  const invitationRevision = useRef(0)
+  const workspaceRevision = useRef(0)
+
   const refreshInvitations = useCallback(async () => {
     if (!isAuthenticated) {
       setPendingInvitations([])
       return []
     }
+    const revision = ++invitationRevision.current
     try {
       setInvitationError(null)
       const list = await fetchMyInvitations()
+      if (revision !== invitationRevision.current) return []
       setPendingInvitations(list)
       return list
     } catch (err) {
-      setInvitationError(err.message)
+      if (revision === invitationRevision.current) setInvitationError(err.message)
       return []
     }
   }, [isAuthenticated])
@@ -67,6 +70,7 @@ function WorkspaceState({ children }) {
       return []
     }
 
+    const revision = ++workspaceRevision.current
     setLoading(true)
     setError(null)
     try {
@@ -74,6 +78,7 @@ function WorkspaceState({ children }) {
         fetchOrganizations(),
         refreshInvitations(),
       ])
+      if (revision !== workspaceRevision.current) return []
       setOrganizations(list)
       setActiveOrgId((prevId) => {
         const match = list.find((org) => org.organization_id === prevId)
@@ -89,10 +94,11 @@ function WorkspaceState({ children }) {
       })
       return list
     } catch (err) {
+      if (revision !== workspaceRevision.current) return []
       setError(err?.message || 'Unable to load organizations.')
       return []
     } finally {
-      setLoading(false)
+      if (revision === workspaceRevision.current) setLoading(false)
     }
   }, [isAuthenticated, refreshInvitations, ACTIVE_ORG_STORAGE_KEY])
 
@@ -118,12 +124,13 @@ function WorkspaceState({ children }) {
       setActiveOrgId(organizationId)
       sessionStorage.setItem(ACTIVE_ORG_STORAGE_KEY, organizationId)
     },
-    [organizations],
+    [organizations, ACTIVE_ORG_STORAGE_KEY],
   )
 
   const acceptInvitation = useCallback(
     async (invitationId) => {
       const result = await acceptMyInvitationApi(invitationId)
+      invitationRevision.current++
       setPendingInvitations((prev) =>
         prev.filter((inv) => inv.id !== invitationId),
       )
@@ -137,27 +144,22 @@ function WorkspaceState({ children }) {
       }
       return result
     },
-    [refreshOrganizations],
+    [refreshOrganizations, ACTIVE_ORG_STORAGE_KEY],
   )
 
   const rejectInvitation = useCallback(async (invitationId) => {
     const result = await rejectMyInvitationApi(invitationId)
+    invitationRevision.current++
     setPendingInvitations((prev) =>
       prev.filter((inv) => inv.id !== invitationId),
     )
     return result
   }, [])
 
-  const createOrganization = useCallback(async (payload) => {
-    const created = await createOrganizationApi(payload)
-    setOrganizations((prev) => [...prev, created])
-    setActiveOrgId(created.organization_id)
-    sessionStorage.setItem(ACTIVE_ORG_STORAGE_KEY, created.organization_id)
-    return created
-  }, [])
-
   const updateOrganization = useCallback(async (organizationId, payload) => {
     const updated = await updateOrganizationApi(organizationId, payload)
+    workspaceRevision.current++
+    setLoading(false)
     setOrganizations((prev) =>
       prev.map((org) =>
         org.organization_id === organizationId ? updated : org,
@@ -186,7 +188,6 @@ function WorkspaceState({ children }) {
         refreshInvitations,
         acceptInvitation,
         rejectInvitation,
-        createOrganization,
         updateOrganization,
       }}
     >

@@ -5,11 +5,6 @@ export async function fetchOrganizations() {
   return response.data
 }
 
-export async function createOrganizationApi(payload) {
-  const response = await apiClient.post('/api/organizations', payload)
-  return response.data
-}
-
 export async function updateOrganizationApi(organizationId, payload) {
   const response = await apiClient.patch(
     `/api/organizations/${organizationId}`,
