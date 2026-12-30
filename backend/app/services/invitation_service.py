@@ -1,6 +1,6 @@
 import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -8,12 +8,10 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
+from app.core.tenant import ASSIGNABLE as ALLOWED_INVITATION_ROLES
 from app.core.tenant import OrganizationAccess
 from app.db.models import Invitation, Membership, Tenant, User
 from app.services.audit_service import record_audit_event
-
-
-from app.core.tenant import ASSIGNABLE as ALLOWED_INVITATION_ROLES
 
 
 def _hash_token(raw_token: str) -> str:
@@ -67,7 +65,7 @@ def create_invitation(
                 detail="This user is already an active member of the organization.",
             )
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         existing_pending = (
             db.query(Invitation)
             .filter(
@@ -123,7 +121,7 @@ def create_invitation(
 def list_organization_invitations(
     db: Session, *, tenant_id: str
 ) -> list[Invitation]:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     invitations = (
         db.query(Invitation)
         .filter(Invitation.tenant_id == tenant_id)
@@ -194,7 +192,7 @@ def list_my_pending_invitations(
 ) -> list[tuple[Invitation, Tenant, User]]:
     """Return all active pending in-app invitations for the authenticated user's email."""
     user_email = current_user.email.strip().lower()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     rows = (
         db.query(Invitation, Tenant, User)
         .options(load_only(Tenant.id, Tenant.organization_id, Tenant.name))
@@ -251,7 +249,7 @@ def accept_my_invitation(
             )
 
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         if inv.status == "pending" and inv.expires_at <= now:
             inv.status = "expired"
             db.commit()
@@ -371,7 +369,7 @@ def reject_my_invitation(
                 detail="This invitation belongs to a different account.",
             )
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         if inv.status == "pending" and inv.expires_at <= now:
             inv.status = "expired"
             db.commit()

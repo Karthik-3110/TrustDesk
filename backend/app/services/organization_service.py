@@ -1,5 +1,4 @@
 import logging
-from app.core.tenant import ASSIGNABLE
 import re
 import uuid
 
@@ -8,10 +7,22 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
-from app.db.models import Membership, Tenant, User, Invitation
+from app.core.tenant import ASSIGNABLE
+from app.db.models import Invitation, Membership, Tenant, User
 from app.services.audit_service import record_audit_event
 
 logger = logging.getLogger("trustdesk.organizations")
+
+
+def validate_optional_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not cleaned.startswith(("http://", "https://")):
+        raise ValueError("Website must start with http:// or https://.")
+    return cleaned
 
 
 def slugify(value: str) -> str:
@@ -537,8 +548,8 @@ def admin_add_organization_member(
                 detail="User is already a member of this organization.",
             )
 
-        from app.services.invitation_service import create_invitation
         from app.core.tenant import OrganizationAccess
+        from app.services.invitation_service import create_invitation
 
         invitation = create_invitation(
             db,

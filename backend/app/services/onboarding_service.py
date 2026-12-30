@@ -1,6 +1,5 @@
-from app.services import trust
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -8,7 +7,14 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.models import Membership, OrganizationRequest, Tenant, User, PlatformSettings
+from app.db.models import (
+    Membership,
+    OrganizationRequest,
+    PlatformSettings,
+    Tenant,
+    User,
+)
+from app.services import trust
 from app.services.audit_service import record_audit_event
 from app.services.organization_service import _generate_unique_slug
 
@@ -239,7 +245,7 @@ def admin_approve_request(
                 existing_membership.status = "active"
                 membership = existing_membership
         actor_id = admin_user.id if admin_user else None
-        approved_at = datetime.now(timezone.utc)
+        approved_at = datetime.now(UTC)
         req.status = "approved"
         req.reviewed_by_user_id = actor_id
         req.approved_tenant_id = tenant.id
@@ -332,7 +338,7 @@ def admin_reject_request(
         req.status = "rejected"
         req.reviewed_by_user_id = actor_id
         req.review_notes = cleaned_reason
-        req.reviewed_at = datetime.now(timezone.utc)
+        req.reviewed_at = datetime.now(UTC)
 
         record_audit_event(
             db,
