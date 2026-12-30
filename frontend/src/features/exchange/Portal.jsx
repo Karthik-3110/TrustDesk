@@ -1,6 +1,6 @@
-import { categoriesByType } from './Builder'
+import { categoriesByType } from './documentTypes'
 import { Validation, SecurityReport } from '../documents/SecurityReport'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Link, useParams, useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../../hooks/useAuth'
 import { useOrganization } from '../../hooks/useOrganization'
@@ -409,6 +409,9 @@ function Submission({ staff }) {
     [review, show] = useState(false),
     [confirmed, confirmAccuracy] = useState(false),
     [success, complete] = useState(false)
+  const uploadController = useRef(null)
+  useEffect(() => () => uploadController.current?.abort(), [])
+
   const [pending, stage] = useState(null),
     [notes, note] = useState(''),
     [feedback, write] = useState(''),
@@ -533,9 +536,11 @@ function Submission({ staff }) {
       }))
         form.append(k, v)
       if (old) form.append('replace', old.id)
-      let active = true
+      const controller = new AbortController()
+      uploadController.current = controller
+      const { signal } = controller
       const update = (label) => {
-        if (active) stage({ i, label: file.name + ' · ' + label })
+        if (!signal.aborted) stage({ i, label: file.name + ' · ' + label })
       }
       update('Uploading')
       let polling = false
@@ -543,7 +548,7 @@ function Submission({ staff }) {
         if (polling) return
         polling = true
         try {
-          const res = await api.get('/api/uploads/' + progress)
+          const res = await api.get('/api/uploads/' + progress, { signal })
           if (res.data.stage)
             update(
               res.data.stage === 'Scanning'
@@ -556,8 +561,10 @@ function Submission({ staff }) {
           polling = false
         }
       }, 1300)
+      signal.addEventListener('abort', () => clearInterval(timer), { once: true })
       try {
         await api.post(url + '/upload', form, {
+          signal,
           timeout: 240000,
           headers: { 'Content-Type': 'multipart/form-data' },
           onUploadProgress: (e) =>
@@ -568,8 +575,8 @@ function Submission({ staff }) {
             ),
         })
       } finally {
-        active = false
-        clearInterval(timer)
+        controller.abort()
+        uploadController.current = null
         stage(null)
       }
     }, 'File processed. Check its Sentinel status below.')
