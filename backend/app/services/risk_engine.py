@@ -5,11 +5,11 @@ from datetime import UTC, datetime
 POLICY = "3.1"
 ACTIONS = {
     "REJECT_UPLOAD": "Replace this file with a valid, unlocked document.",
-    "QUARANTINE": "A security threat was detected. Upload a different file.",
+    "QUARANTINE": "Malware detected. This file is quarantined. Upload a different file.",
     "PROCESSING_PENDING": "Security checks are temporarily unavailable. Retry verification.",
     "SCAN_FAILED": "Retry the scan or replace this file with a readable document.",
-    "RESTRICTED_SECURITY_REVIEW": "Restricted by Sentinel. Request a replacement.",
-    "MANUAL_SECURITY_REVIEW": "Awaiting security review.",
+    "RESTRICTED_SECURITY_REVIEW": "Sentinel restricted possible prompt injection. A different document is required.",
+    "MANUAL_SECURITY_REVIEW": "Sentinel flagged possible prompt injection for manual security review. Wait for authorized clearance or replace this file.",
     "BUSINESS_REVIEW": "Check the requested type. Replace or continue for manual review.",
     "CLASSIFICATION_REVIEW": "Unable to identify the type confidently. Continue for manual review.",
     "PRIVACY_REVIEW": "Review personal information before publishing.",
@@ -88,6 +88,24 @@ def decide(report):
             if final == "PRIVACY_REVIEW"
             else report["action"]
         )
+    if final == "PROCESSING_PENDING":
+        report["action"] = "Malware scanning pending. Retry verification."
+    if final == "SCAN_FAILED":
+        report["action"] = report.get("error") or (
+            "Text extraction incomplete. Upload a clearer image or PDF."
+            if report["extraction"] != "completed" and av == "CLEAN"
+            else "Privacy screening incomplete. Retry verification."
+            if av == "CLEAN" and privacy == "UNAVAILABLE"
+            else ACTIONS[final]
+        )
+    if final == "SCAN_FAILED" and av != "CLEAN":
+        report["action"] = "Malware scanning failed. Retry verification."
+    elif (
+        final == "SCAN_FAILED"
+        and report["extraction"] == "completed"
+        and sentinel == "failed"
+    ):
+        report["action"] = "Prompt injection screening failed. Retry verification."
     if final == "REJECT_UPLOAD":
         report["action"] = report.get("error", report["action"])
     return report
@@ -133,7 +151,11 @@ def applicant_view(report):
                 "policy_version",
             )
         },
-        "action": report["action"]
+        "quality": report.get("extraction_quality"),
+        "ocr": report.get("ocr"),
+        "action": ACTIONS["MANUAL_SECURITY_REVIEW"]
+        if report["final_decision"] == "MANUAL_SECURITY_REVIEW"
+        else report["action"]
         if report["duplicate"] != "ORGANIZATION"
         or report["final_decision"] != "DUPLICATE_WARNING"
         else ACTIONS["ELIGIBLE"],
