@@ -22,7 +22,7 @@ Category = Literal[
     "OTHER",
 ]
 ExpectedType = Category | Literal["ANY_TYPE"]
-POLICY_VERSION = "hybrid-v1"
+POLICY_VERSION = "hybrid-v2"
 VERSION = "document-classifier-v1"
 logger = logging.getLogger(__name__)
 
@@ -60,9 +60,11 @@ class Classifier:
         except Exception as exc:  # noqa: BLE001 - isolate engine failures and suppress raw inputs
             logger.error("Document classifier unavailable (%s)", type(exc).__name__)
 
-    def classify(self, text, expected=None, *, pages=1, ocr=False):
+    def classify(self, text, expected=None, *, pages=1, ocr=False, quality=None):
         """Identify content first. Requirement information enters only in match()."""
         result = self.identify(text, pages, ocr)
+        if ocr and quality == "LOW_QUALITY" and result["ml_predicted_type"]:
+            result.update(final_detected_type=None, decision_source="LOW_QUALITY_OCR")
         return match(result, expected)
 
     def identify(self, text, pages, ocr):
@@ -110,7 +112,9 @@ class Classifier:
             groups, sections = analyze(text)
             result["section_names"] = sections
             diagnostics["sections"] = sections
-            strong = supported(groups, settings.classification_groups)
+            strong = supported(
+                groups, settings.classification_groups, settings.category_groups
+            )
             probabilities = {
                 self.labels[str(k)]: float(v)
                 for k, v in zip(
@@ -164,6 +168,7 @@ def policy_settings():
         "confidence": settings.document_classifier_confidence_threshold,
         "margin": settings.classification_margin,
         "groups": settings.classification_groups,
+        "category_groups": settings.category_groups,
     }
 
 
