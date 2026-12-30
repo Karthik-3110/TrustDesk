@@ -236,7 +236,8 @@ def test_refresh_and_history(flow, monkeypatch):
     action(c, mine, "submit", "guest", confirm=True)
     review = p + "/incoming/" + mine.split("/")[-1]
     action(c, review, "start")
-    action(c, review, "approve", accept_remaining=True)
+    action(c, review, "accept", file=fid)
+    action(c, review, "approve")
     c(path, body={"previous": "ANY_TYPE", "expected_type": "INVOICE"}, method="PUT")
     final = c(mine, "guest")
     assert (
@@ -244,3 +245,44 @@ def test_refresh_and_history(flow, monkeypatch):
         and final["spec"]["requirements"][0]["expected_type"] == "ANY_TYPE"
     )
     c(endpoint, "guest", {}, 409)
+
+
+def test_certificate_pair():
+    scores = [0.0848, 0.07, 0.4268, 0.07, 0.06, 0.06, 0.0617, 0.1667]
+
+    def identify(text, expected="CERTIFICATE"):
+        return distribution(text, expected, scores=scores)
+
+    for text in (
+        "Certificate of achievement awarded to Taylor Example",
+        "Successfully completed the program issued by School Academy",
+    ):
+        result = identify(text)
+        assert result["match_status"] == "MATCH" and result["ml_confidence"] == 0.4268
+        assert identify(text, "INVOICE")["match_status"] == "MISMATCH"
+        assert (
+            identify(text + " " + SAMPLES["INVOICE"])["decision_source"]
+            == "CONFLICTING_EVIDENCE"
+        )
+    for text in (
+        "Certificate",
+        "Certificate of completion course completion certificate",
+        "The certificate was filed with the accounting team",
+        "Successfully completed and awarded to Taylor Example",
+    ):
+        assert identify(text)["match_status"] == "UNCERTAIN"
+
+
+def test_certificate_specific_defaults_and_independence():
+    from app.api.exchange import Requirement
+
+    req = {"name": "Certificate", "mb": 2, "files": 1}
+    assert Requirement(**req).formats == ["pdf", "png", "jpg", "jpeg"]
+    assert Requirement(**req, formats=["PDF"]).formats == ["pdf"]
+    groups, _ = analyze("Course completion certificate ID ABC123")
+    assert len(groups["CERTIFICATE"]) == 1
+    groups, _ = analyze(
+        "Digital achievement badge. Presented to Taylor Example. Issued by Training Academy. Credential ID 101. Course duration 1 day. Authorized signatory. Recipient name: Taylor."
+    )
+    assert len(groups["CERTIFICATE"]) == 7
+    assert not supported({"CERTIFICATE": ["TITLE", "AWARD"]}, 3, {"CERTIFICATE": 3})
