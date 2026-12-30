@@ -58,8 +58,9 @@ from app.services.document_classifier import current as classification_current
 from app.services.document_evidence import ALIASES, suggestions
 from app.services.invitation_service import _hash_token
 from app.services.publishing_service import public_org_filter
-from app.services.risk_engine import applicant_view, decide, persist
+from app.services.risk_engine import applicant_view, decide, persist, report_view
 from app.services.screening_service import MIME, screen, validate_upload
+from app.services.sentinel_service import VERSION
 from app.services.storage_service import (
     compute_sha256,
     delete_storage_file,
@@ -877,7 +878,7 @@ def upload(
     key = None
     try:
         report = {"purpose": "external", "expected_type": req.get("expected_type")}
-        scan, _ = screen(data, ext, (uid, progress), report, (tid, uid, sid))
+        scan, _ = screen(data, ext, (uid, progress), report)
         scan.pop("suspicious_chunks", None)
         security = exchange_status(scan, report)
         r, s = applicant(db, user, sid, True)
@@ -969,7 +970,7 @@ def cleared(d):
     return (
         d.security in CLEAR
         and bool(report)
-        and report.get("security_status") == "CLEARED"
+        and report.get("security_status") in ("SAFE", "CLEARED")
         and report.get("submission_eligible")
         and decide(dict(report))["submission_eligible"]
     )
@@ -1330,16 +1331,20 @@ def eligibility(db, r, s, files):
     }
 
 
-def file_data(d, staff_view=False, *, peers=None, requirements=None):
+def file_data(d, staff_view=None, *, peers=None, requirements=None):
     peer = peers.get(d.id) if peers else None
     report = duplicate_report(d, peer) if peers is not None else d.security_report
+    # A finalized submission keeps its original approval-time report.
+    # Show later advisory identification separately from the decision record.
+    if report and d.scan.get("updated_identification"):
+        report = {**report, "classification": {**d.scan["updated_identification"], "after_approval": True}}
     validation = applicant_view(report)
     if validation and peer:
         validation["duplicate_requirement"] = requirements[peer.requirement]["name"]
     result = {
         "validation": validation,
         "refresh_type": matching.eligible(d)
-        and not classification_current(d.security_report["classification"]),
+        and not classification_current(report["classification"]),
         "id": d.id,
         "requirement": d.requirement,
         "slot": d.slot,
@@ -1356,7 +1361,7 @@ def file_data(d, staff_view=False, *, peers=None, requirements=None):
     }
     if staff_view:
         result.update(
-            report=report,
+            report=report_view(report, staff_view, history=True),
             model=d.scan.get("model_version"),
             risk=d.scan.get("risk_level"),
         )
@@ -1408,7 +1413,7 @@ def detail(db, r, s, a=None):
         phone=s.phone,
         message=s.message,
         files=[
-            file_data(d, bool(a), peers=peers, requirements=spec["requirements"])
+            file_data(d, a, peers=peers, requirements=spec["requirements"])
             for d in files
         ],
         history=[
@@ -1531,7 +1536,7 @@ def queue(
         "total": q.count(),
         "size": SIZE,
         "items": [
-            file_data(d, True)
+            file_data(d, a)
             for d in q.order_by(File.id).offset((page - 1) * SIZE).limit(SIZE)
         ],
     }
@@ -1815,7 +1820,8 @@ def retry_file(sid: int, fid: int, db: DB, user: Actor):
         "purpose": "external",
         "expected_type": r.spec["requirements"][d.requirement].get("expected_type"),
     }
-    scan, _ = rescreen(db, d, (r.tenant_id, uid, sid), report, uid)
+    stamp = d.screened_at
+    scan, _ = rescreen(db, d, report, uid)
     r, s = applicant(db, user, sid, True)
     writable(db, r, s)
     fresh(s, version)
@@ -1824,6 +1830,8 @@ def retry_file(sid: int, fid: int, db: DB, user: Actor):
         .filter_by(id=fid, submission_id=sid, current=True, locked=False)
         .first()
     )
+    db.refresh(d, with_for_update=True)
+    check(d.screened_at == stamp and d.current, "File changed during screening.")
     check(
         report["expected_type"]
         == r.spec["requirements"][d.requirement].get("expected_type"),
@@ -1871,24 +1879,32 @@ def retry_incoming(
     )
     check(
         s.status in PENDING
-        and (not d.security_report or d.processing_status in ("PENDING", "FAILED"))
+        and (
+            not d.security_report
+            or d.processing_status in ("PENDING", "FAILED")
+            or d.security_report["sentinel"].get("model_version") != VERSION
+        )
     )
     uid, org, version = a.user.id, a.tenant.organization_id, s.version
     report = {
         "purpose": "external",
         "expected_type": r.spec["requirements"][d.requirement].get("expected_type"),
     }
-    scan, _ = rescreen(db, d, (r.tenant_id, s.applicant, sid), report, uid)
+    stamp = d.screened_at
+    scan, _ = rescreen(db, d, report, uid)
     a = permitted("submissions.security")(
         require_organization_membership(org, request, a.user, db)
     )
     r, s = incoming(db, a, sid)
     fresh(s, version)
+    check(s.status in PENDING)
     d = found(
         db.query(File)
         .filter_by(id=fid, submission_id=sid, current=True, locked=True)
         .first()
     )
+    db.refresh(d, with_for_update=True)
+    check(d.screened_at == stamp and d.current, "File changed during screening.")
     check(
         report["expected_type"]
         == r.spec["requirements"][d.requirement].get("expected_type"),
@@ -1948,16 +1964,20 @@ def change_type(
 def refresh_type(db, sid, fid, user, organization=None, request=None):
     def target(access):
         r, s = incoming(db, access, sid) if access else applicant(db, user, sid, True)
-        check(s.status not in matching.FINAL, "This submission is finalized.")
+        check(
+            s.status not in matching.FINAL or (access and s.status == "APPROVED"),
+            "This submission is finalized.",
+        )
         file = found(
             db.query(File).filter_by(submission_id=sid, id=fid, current=True).first()
         )
         check(not access or file.locked, "File unavailable.", 403)
         check(matching.eligible(file), "Complete security checks first.")
-        return r, s, file, r.spec["requirements"][file.requirement].get("expected_type")
+        requirements = s.requirement_snapshot or r.spec["requirements"]
+        return r, s, file, requirements[file.requirement].get("expected_type")
 
     r, s, file, expected = target(organization)
-    stamp = (s.version, file.screened_at, file.checksum_sha256, expected)
+    stamp = (s.version, s.status, file.screened_at, file.checksum_sha256, expected)
     org = organization.tenant.organization_id if organization else None
     result = matching.recompute(db, file, expected)
     if org:
@@ -1967,10 +1987,14 @@ def refresh_type(db, sid, fid, user, organization=None, request=None):
     r, s, file, expected = target(organization)
     check(
         user.is_active
-        and stamp == (s.version, file.screened_at, file.checksum_sha256, expected),
+        and stamp
+        == (s.version, s.status, file.screened_at, file.checksum_sha256, expected),
         "File changed. Refresh first.",
     )
-    matching.replace_result(file, result)
+    if s.status == "APPROVED":
+        file.scan = {**file.scan, "updated_identification": result}
+    else:
+        matching.replace_result(file, result)
     audit(db, r, user, "classification_refreshed", s)
     db.commit()
     return {"ok": True}
