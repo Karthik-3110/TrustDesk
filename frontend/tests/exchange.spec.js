@@ -38,6 +38,11 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
   await click(org, 'Add Document Requirement')
   const expected = org.getByLabel('Expected document type')
   const requirement = org.getByLabel('Document name', { exact: true })
+  await requirement.fill('Certificate')
+  for (const ext of ['pdf', 'png', 'jpg', 'jpeg'])
+    await expect(
+      org.getByRole('checkbox', { name: ext.toUpperCase(), exact: true }),
+    ).toBeChecked()
   await requirement.fill('resume upload pdf/ docs')
   await expect(expected).toHaveValue('RESUME')
   await requirement.fill('Resume or tax invoice')
@@ -69,7 +74,12 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
   async function submit(label) {
     await member
       .locator('input[type=file]')
-      .setInputFiles(path.join(process.env.TD_FIXTURES, 'policy.pdf'))
+      .setInputFiles(
+        path.join(
+          process.env.TD_FIXTURES,
+          label === 'Submit Application' ? 'policy.pdf' : 'internal.pdf',
+        ),
+      )
     if (label === 'Submit Application') {
       await click(member, 'Save Draft')
       await expect(member.getByText('Changes saved.')).toBeVisible()
@@ -80,11 +90,16 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
     await expect(
       member.getByText('Expected document', { exact: true }).first(),
     ).toBeVisible()
-    await click(member, 'Continue for manual review')
-    await member.getByRole('checkbox').check()
-    await click(member, label)
     await expect(
-      member.getByText('Your documents have been submitted successfully.'),
+      member.getByText(
+        'Ready for submission with manual document verification.',
+      ),
+    ).toBeVisible()
+    await click(member, 'Review Application')
+    await member.getByRole('checkbox').check()
+    await click(member, 'Submit for manual review')
+    await expect(
+      member.getByText('Application submitted successfully.'),
     ).toBeVisible()
     await click(member, 'View Submission')
   }
@@ -96,27 +111,73 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
     .first()
     .click()
   await expect(org.getByText('Copy fingerprint')).toBeVisible()
-  await click(org, 'Start review')
-  await org.getByLabel('Document feedback').fill('Upload an updated copy')
-  await click(org, 'Request replacement')
+  const reviewer = await login('reviewer')
+  await reviewer.goto(org.url())
+  await click(reviewer, 'Start review')
+  const input = reviewer.getByLabel('Document feedback')
   await expect(
-    org.getByText('Upload an updated copy', { exact: true }).first(),
+    reviewer.getByRole('button', { name: 'Add feedback' }),
+  ).toBeDisabled()
+  await input.fill('Check the name')
+  await click(reviewer, 'Add feedback')
+  await expect(reviewer.getByText('Feedback added successfully.')).toBeVisible()
+  await expect(input).toHaveValue('')
+  await member.reload()
+  await expect(member.getByText('Check the name').first()).toBeVisible()
+  await reviewer.reload()
+  await expect(reviewer.getByText('Check the name').first()).toBeVisible()
+  await input.fill('Upload an updated copy')
+  await click(reviewer, 'Request replacement')
+  await click(reviewer, 'Confirm replacement')
+  await expect(
+    reviewer.getByText('Upload an updated copy', { exact: true }).first(),
   ).toBeVisible()
-  await click(org, 'Request Corrections')
+
   await expect(
-    org.getByText('correction requested', { exact: true }).first(),
+    reviewer.getByText('correction requested', { exact: true }).first(),
   ).toBeVisible()
   await member.reload()
   await submit('Resubmit Documents')
-  await org.reload()
-  await click(org, 'Start review')
-  await click(org, 'Accept remaining eligible documents and approve')
-  await expect(org.getByText('approved', { exact: true }).first()).toBeVisible()
+  await reviewer.reload()
+  await click(reviewer, 'Start review')
+  let accepts = 0,
+    navigations = 0
+  reviewer.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().endsWith('/accept')) accepts++
+  })
+  reviewer.on('framenavigated', (f) => {
+    if (f === reviewer.mainFrame()) navigations++
+  })
+  await expect(
+    reviewer.getByRole('button', { name: 'Approve Submission' }),
+  ).toBeDisabled()
+  await reviewer.getByLabel('Internal notes').fill('Private review only')
+  await click(reviewer, 'Accept document')
+  await expect(
+    reviewer.getByText('Document accepted successfully.'),
+  ).toBeVisible()
+  await expect(reviewer.getByLabel('Internal notes')).toHaveValue(
+    'Private review only',
+  )
+  expect(accepts).toBe(1)
+  expect(navigations).toBe(0)
+  await reviewer.reload()
+  await expect(
+    reviewer.getByRole('button', { name: 'Reopen review' }),
+  ).toBeVisible()
+  await expect(
+    reviewer.getByRole('button', { name: 'Accept document' }),
+  ).toHaveCount(0)
+  await click(reviewer, 'Approve Submission')
+  await expect(
+    reviewer.getByText('approved', { exact: true }).first(),
+  ).toBeVisible()
   await member.reload()
   await expect(
     member.getByText('approved', { exact: true }).first(),
   ).toBeVisible()
   await member.close()
+  await reviewer.close()
   await org.goto('/organization')
   await org.getByLabel('Search scans').fill('policy.pdf')
   await org.getByRole('button', { name: 'Report', exact: true }).first().click()
