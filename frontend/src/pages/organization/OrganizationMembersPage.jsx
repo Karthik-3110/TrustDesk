@@ -1,5 +1,5 @@
 import api from '../../services/api/axios'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   AlertCircle,
@@ -66,12 +66,14 @@ export function OrganizationMembersPage() {
   }
   const orgId = activeOrganization?.organization_id
 
+  const latestLoad = useRef(0)
   const loadData = useCallback(async () => {
     if (!orgId) {
       setMembers([])
       setInvitations([])
       return
     }
+    const revision = ++latestLoad.current
     setLoading(true)
     setError('')
     try {
@@ -79,22 +81,28 @@ export function OrganizationMembersPage() {
         fetchOrganizationMembers(orgId),
         canManage ? fetchOrganizationInvitations(orgId) : [],
       ])
+      if (revision !== latestLoad.current) return
       setMembers(members)
       setInvitations(invitations)
     } catch (err) {
-      setError(err?.message || 'Unable to load organization members.')
+      if (revision === latestLoad.current)
+        setError(err?.message || 'Unable to load organization members.')
     } finally {
-      setLoading(false)
+      if (revision === latestLoad.current) setLoading(false)
     }
   }, [orgId, canManage])
 
   useEffect(() => {
-    loadData()
+    const timer = setTimeout(loadData, 0)
+    return () => {
+      clearTimeout(timer)
+      latestLoad.current++
+    }
   }, [loadData])
 
   async function handleInvite(event) {
     event.preventDefault()
-    if (!orgId) return
+    if (!orgId || inviting) return
     setInviteError('')
     setSuccess('')
 

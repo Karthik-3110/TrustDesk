@@ -1,33 +1,12 @@
-import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertCircle, ClipboardList, Plus } from 'lucide-react'
 import { Button } from '../../components/ui/Button'
-import { fetchMyOrganizationRequests } from '../../services/api/onboarding'
+import { useResource } from '../../hooks/useResource'
 
 export function MyRequestsPage() {
-  const [requests, setRequests] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    let active = true
-    async function load() {
-      try {
-        const list = await fetchMyOrganizationRequests()
-        if (active) setRequests(list)
-      } catch (err) {
-        if (active) {
-          setError(err?.message || 'Unable to load your organization requests.')
-        }
-      } finally {
-        if (active) setLoading(false)
-      }
-    }
-    load()
-    return () => {
-      active = false
-    }
-  }, [])
+  const { data: requests = [], loading, error } = useResource(
+    '/api/organization-requests/my',
+  )
 
   return (
     <section className="mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8 space-y-6">
