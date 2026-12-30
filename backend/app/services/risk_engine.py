@@ -2,17 +2,18 @@
 
 from datetime import UTC, datetime
 
-POLICY = "3.1"
+from app.services.sentinel_service import REVIEW, VERSION
+
+POLICY = "3.3"
 ACTIONS = {
     "REJECT_UPLOAD": "Replace this file with a valid, unlocked document.",
     "QUARANTINE": "Malware detected. This file is quarantined. Upload a different file.",
     "PROCESSING_PENDING": "Security checks are temporarily unavailable. Retry verification.",
     "SCAN_FAILED": "Retry the scan or replace this file with a readable document.",
     "RESTRICTED_SECURITY_REVIEW": "Sentinel restricted possible prompt injection. A different document is required.",
-    "MANUAL_SECURITY_REVIEW": "Sentinel flagged possible prompt injection for manual security review. Wait for authorized clearance or replace this file.",
+    "MANUAL_SECURITY_REVIEW": REVIEW,
     "BUSINESS_REVIEW": "Check the requested type. Replace or continue for manual review.",
     "CLASSIFICATION_REVIEW": "Unable to identify the type confidently. Continue for manual review.",
-    "PRIVACY_REVIEW": "Review personal information before publishing.",
     "DUPLICATE_WARNING": "Check that the repeated file is intentional.",
     "ELIGIBLE": "Security checks passed.",
 }
@@ -20,7 +21,6 @@ ACTIONS = {
 
 def decide(report):
     av = report["malware"]["status"]
-    privacy = report["privacy"]["status"]
     match = report["classification"]["match_status"]
     sentinel = report["sentinel"]["scan_status"]
     public = report["purpose"] == "public"
@@ -33,14 +33,13 @@ def decide(report):
     elif av != "CLEAN":
         blocks.append(
             "PROCESSING_PENDING"
-            if av in ("PENDING", "UNAVAILABLE", "SCANNING")
+            if av in ("PENDING", "UNAVAILABLE", "SCANNING", "PROCESSING")
             else "SCAN_FAILED"
         )
     elif (
         report["validation"] != "VALID"
         or report["extraction"] != "completed"
         or sentinel not in ("safe", "suspicious", "requires_review")
-        or privacy not in ("CLEAR", "REVIEW", "SENSITIVE")
     ):
         blocks.append("SCAN_FAILED")
     if sentinel == "suspicious":
@@ -58,23 +57,26 @@ def decide(report):
         "UNAVAILABLE",
     ):
         warnings.append("CLASSIFICATION_REVIEW")
-    if privacy in ("SENSITIVE", "REVIEW") and not report.get("privacy_confirmed"):
-        (blocks if public else warnings).append("PRIVACY_REVIEW")
-    if report["duplicate"] != "NONE":
+    if report["duplicate"] not in ("NONE", "NOT_RUN"):
         warnings.append("DUPLICATE_WARNING")
-    final = next(
-        iter(blocks or [x for x in warnings if x != "PRIVACY_REVIEW"]), "ELIGIBLE"
-    )
+    final = next(iter(blocks or warnings), "ELIGIBLE")
     state = {
         "PROCESSING_PENDING": "PENDING",
         "SCAN_FAILED": "FAILED",
         "QUARANTINE": "QUARANTINED",
         "REJECT_UPLOAD": "REJECTED",
     }.get(final, "COMPLETE")
+    security = "REVIEW" if blocks else "SAFE"
+    if final in ("QUARANTINE", "REJECT_UPLOAD", "RESTRICTED_SECURITY_REVIEW"):
+        security = "BLOCKED"
+    if report.get("policy_version", POLICY) not in ("3.2", POLICY):
+        security = "BLOCKED" if blocks else "CLEARED"
+    if av in ("SCANNING", "PROCESSING") and final == "PROCESSING_PENDING":
+        security = "PROCESSING"
     report.update(
-        policy_version=POLICY,
+        policy_version=report.get("policy_version", POLICY),
         processing_status=state,
-        security_status="BLOCKED" if blocks else "CLEARED",
+        security_status=security,
         final_decision=final,
         blocking_reasons=blocks,
         warnings=warnings,
@@ -82,20 +84,12 @@ def decide(report):
         publication_eligible=not blocks and public,
         submission_eligible=not blocks and report["purpose"] == "external",
     )
-    if public and privacy == "SENSITIVE":
-        report["action"] = (
-            "Remove financial or government identifiers and upload a redacted copy."
-            if final == "PRIVACY_REVIEW"
-            else report["action"]
-        )
     if final == "PROCESSING_PENDING":
-        report["action"] = "Malware scanning pending. Retry verification."
+        report["action"] = "Screening in progress." if security == "PROCESSING" else ACTIONS[final]
     if final == "SCAN_FAILED":
         report["action"] = report.get("error") or (
             "Text extraction incomplete. Upload a clearer image or PDF."
             if report["extraction"] != "completed" and av == "CLEAN"
-            else "Privacy screening incomplete. Retry verification."
-            if av == "CLEAN" and privacy == "UNAVAILABLE"
             else ACTIONS[final]
         )
     if final == "SCAN_FAILED" and av != "CLEAN":
@@ -103,6 +97,7 @@ def decide(report):
     elif (
         final == "SCAN_FAILED"
         and report["extraction"] == "completed"
+        and not report.get("error")
         and sentinel == "failed"
     ):
         report["action"] = "Prompt injection screening failed. Retry verification."
@@ -113,12 +108,22 @@ def decide(report):
 
 def for_publication(report):
     """Re-evaluate an internal version in its new public context."""
-    if not report:
+    if (
+        not report
+        or report.get("policy_version") not in ("3.2", POLICY)
+        or report.get("sentinel", {}).get("model_version") != VERSION
+    ):
         return False
     return decide({**report, "purpose": "public"})["publication_eligible"]
 
 
 def persist(row, report):
+    previous = row.security_report
+    if previous:
+        snapshot = {k: v for k, v in previous.items() if k != "history"}
+        if row.screened_at:
+            snapshot["screened_at"] = row.screened_at.isoformat()
+        report["history"] = [*previous.get("history", []), snapshot]
     row.security_report = decide(report)
     row.security_decision = report["final_decision"]
     row.processing_status = report["processing_status"]
@@ -143,6 +148,9 @@ def applicant_view(report):
                 "ml_confidence",
                 "top_predictions",
                 "prediction_margin",
+                "diagnostics",
+                "after_approval",
+                "evidence_groups",
                 "decision_source",
                 "structural_evidence",
                 "section_names",
@@ -163,3 +171,26 @@ def applicant_view(report):
         if report["duplicate"] in ("UNCHANGED", "APPLICATION")
         else None,
     }
+
+
+def report_view(report, access, *, history=False):
+    """Chunk scores are restricted to the tenant security team."""
+    from app.core.tenant import PERMISSIONS
+
+    if not report:
+        return None
+    # Legacy snapshots retain retired fields at rest only.
+    view = {k: v for k, v in report.items() if k not in ("history", "privacy", "privacy_confirmed")}
+    for key in ("warnings", "blocking_reasons"):
+        view[key] = [reason for reason in report.get(key, []) if reason in ACTIONS]
+    if report.get("final_decision") not in ACTIONS or "privacy" in report.get("action", "").lower():
+        view.update(final_decision="REVIEW", action="Historical review decision.")
+    if "submissions.security" not in PERMISSIONS[access.membership.role]:
+        view["sentinel"] = {
+            k: v for k, v in report["sentinel"].items() if k != "chunks"
+        }
+    if history:
+        view["history"] = [
+            report_view(item, access) for item in report.get("history", [])
+        ]
+    return view
