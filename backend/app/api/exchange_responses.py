@@ -74,6 +74,9 @@ class FileView(BaseModel):
 
 
 class ApplicantEvent(BaseModel):
+    id: int
+    reviewer: str | None
+    confirmed_type: str | None
     action: str
     feedback: str
     status: str
@@ -109,6 +112,7 @@ class SubmissionPage(BaseModel):
 
 
 class ApplicantDetail(Summary):
+    eligibility: dict | None = None
     spec: RequestView
     phone: str
     message: str
@@ -128,6 +132,7 @@ class ReviewedFile(FileView):
 
 
 class ReviewerDetail(ApplicantDetail):
+    review: dict
     files: list[ReviewedFile]
     history: list[ReviewerEvent]
     reviewers: list[dict[str, str]] | None = None
