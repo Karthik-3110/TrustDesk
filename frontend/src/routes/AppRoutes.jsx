@@ -1,13 +1,8 @@
-import {Directory} from '../features/exchange/Lists'
-import {Notices} from '../features/exchange/Shared'
-import {Requests} from '../features/exchange/Builder'
-import {Apply,Application,Security} from '../features/exchange/Portal'
-import {Personal} from '../pages/Workspaces'
+import { Notices } from '../features/exchange/Shared'
 import { lazy, Suspense, useEffect } from 'react'
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { ProtectedRoute } from '../components/auth/ProtectedRoute'
 import { MainLayout } from '../components/layout/MainLayout'
-import { PendingInvitationsSection } from '../components/common/PendingInvitationsSection'
 import { useAuth } from '../hooks/useAuth'
 import { useOrganization } from '../hooks/useOrganization'
 import {
@@ -15,99 +10,36 @@ import {
   revokeSuperAdminKeepalive,
 } from '../services/api/superadmin'
 
-const LandingPage = lazy(() =>
-  import('../pages/public/LandingPage').then((module) => ({
-    default: module.LandingPage,
-  })),
-)
-const ExploreOrganizationsPage = lazy(() =>
-  import('../pages/public/ExploreOrganizationsPage').then((module) => ({
-    default: module.ExploreOrganizationsPage,
-  })),
-)
-const PublicOrganizationPage = lazy(() =>
-  import('../pages/public/PublicOrganizationPage').then((module) => ({
-    default: module.PublicOrganizationPage,
-  })),
-)
-const PublicDocumentReaderPage = lazy(() =>
-  import('../pages/public/PublicDocumentReaderPage').then((module) => ({
-    default: module.PublicDocumentReaderPage,
-  })),
-)
-const Login = lazy(() =>
-  import('../pages/auth/Login').then((module) => ({ default: module.Login })),
-)
-const Register = lazy(() =>
-  import('../pages/auth/Register').then((module) => ({
-    default: module.Register,
-  })),
-)
-const ForgotPassword = lazy(() =>
-  import('../pages/auth/ForgotPassword').then((module) => ({
-    default: module.ForgotPassword,
-  })),
-)
-const OrganizationPage = lazy(() =>
-  import('../pages/organization/OrganizationPage').then((module) => ({
-    default: module.OrganizationPage,
-  })),
-)
-const OrganizationDocumentsPage = lazy(() =>
-  import('../pages/organization/OrganizationDocumentsPage').then((module) => ({
-    default: module.OrganizationDocumentsPage,
-  })),
-)
-const OrganizationMembersPage = lazy(() =>
-  import('../pages/organization/OrganizationMembersPage').then((module) => ({
-    default: module.OrganizationMembersPage,
-  })),
-)
-const RequestOrganizationPage = lazy(() =>
-  import('../pages/onboarding/RequestOrganizationPage').then((module) => ({
-    default: module.RequestOrganizationPage,
-  })),
-)
-const MyRequestsPage = lazy(() =>
-  import('../pages/onboarding/MyRequestsPage').then((module) => ({
-    default: module.MyRequestsPage,
-  })),
-)
-const RequestDetailPage = lazy(() =>
-  import('../pages/onboarding/RequestDetailPage').then((module) => ({
-    default: module.RequestDetailPage,
-  })),
-)
-const OutsiderPage = lazy(() =>
-  import('../pages/outsider/OutsiderPage').then((module) => ({
-    default: module.OutsiderPage,
-  })),
-)
-const ProfilePage = lazy(() =>
-  import('../pages/profile/ProfilePage').then((module) => ({
-    default: module.ProfilePage,
-  })),
-)
-const SuperAdminEntryPage = lazy(() =>
-  import('../pages/superadmin/SuperAdminEntryPage').then((module) => ({
-    default: module.SuperAdminEntryPage,
-  })),
-)
-const SuperAdminDashboardPage = lazy(() =>
-  import('../pages/superadmin/SuperAdminDashboardPage').then((module) => ({
-    default: module.SuperAdminDashboardPage,
-  })),
-)
-const LibraryAssistant = lazy(() =>
-  import('../pages/public/LibraryAssistant').then((module) => ({
-    default: module.LibraryAssistant,
-  })),
-)
-const PublicSettings = lazy(() =>
-  import('../pages/organization/PublicSettings').then((module) => ({
-    default: module.PublicSettings,
-  })),
-)
+function lazyPage(load, name) {
+  return lazy(async () => ({ default: (await load())[name] }))
+}
+
+const LandingPage = lazyPage(() => import('../pages/public/LandingPage'), 'LandingPage')
+const ExploreOrganizationsPage = lazyPage(() => import('../pages/public/ExploreOrganizationsPage'), 'ExploreOrganizationsPage')
+const PublicOrganizationPage = lazyPage(() => import('../pages/public/PublicOrganizationPage'), 'PublicOrganizationPage')
+const PublicDocumentReaderPage = lazyPage(() => import('../pages/public/PublicDocumentReaderPage'), 'PublicDocumentReaderPage')
+const Login = lazyPage(() => import('../pages/auth/Login'), 'Login')
+const Register = lazyPage(() => import('../pages/auth/Register'), 'Register')
+const ForgotPassword = lazyPage(() => import('../pages/auth/ForgotPassword'), 'ForgotPassword')
+const OrganizationPage = lazyPage(() => import('../pages/organization/OrganizationPage'), 'OrganizationPage')
+const OrganizationDocumentsPage = lazyPage(() => import('../pages/organization/OrganizationDocumentsPage'), 'OrganizationDocumentsPage')
+const OrganizationMembersPage = lazyPage(() => import('../pages/organization/OrganizationMembersPage'), 'OrganizationMembersPage')
+const RequestOrganizationPage = lazyPage(() => import('../pages/onboarding/RequestOrganizationPage'), 'RequestOrganizationPage')
+const MyRequestsPage = lazyPage(() => import('../pages/onboarding/MyRequestsPage'), 'MyRequestsPage')
+const RequestDetailPage = lazyPage(() => import('../pages/onboarding/RequestDetailPage'), 'RequestDetailPage')
+const OutsiderPage = lazyPage(() => import('../pages/outsider/OutsiderPage'), 'OutsiderPage')
+const ProfilePage = lazyPage(() => import('../pages/profile/ProfilePage'), 'ProfilePage')
+const SuperAdminEntryPage = lazyPage(() => import('../pages/superadmin/SuperAdminEntryPage'), 'SuperAdminEntryPage')
+const SuperAdminDashboardPage = lazyPage(() => import('../pages/superadmin/SuperAdminDashboardPage'), 'SuperAdminDashboardPage')
+const LibraryAssistant = lazyPage(() => import('../pages/public/LibraryAssistant'), 'LibraryAssistant')
+const PublicSettings = lazyPage(() => import('../pages/organization/PublicSettings'), 'PublicSettings')
+const Directory = lazyPage(() => import('../features/exchange/Lists'), 'Directory')
+const Requests = lazyPage(() => import('../features/exchange/Builder'), 'Requests')
+const Apply = lazyPage(() => import('../features/exchange/Portal'), 'Apply')
+const Application = lazyPage(() => import('../features/exchange/Portal'), 'Application')
+const Security = lazyPage(() => import('../features/exchange/Portal'), 'Security')
+const Personal = lazyPage(() => import('../pages/Workspaces'), 'Personal')
+const PendingInvitationsSection = lazyPage(() => import('../components/common/PendingInvitationsSection'), 'PendingInvitationsSection')
 
 function Denied() {
   return (
