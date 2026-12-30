@@ -29,7 +29,6 @@ from app.db.errors import database_error
 from app.db.database import engine
 from app.db.database import get_db
 from app.services.sentinel_service import sentinel_service
-from app.services.sentinel_v2_service import sentinel_v2_service
 
 logger = logging.getLogger("trustdesk.db")
 EXPECTED_HEADS = set(ScriptDirectory(str(settings.backend_dir / "migrations")).get_heads())
@@ -54,15 +53,13 @@ async def lifespan(_: FastAPI):
             logger.error(
                 "Startup database check failed (%s). Check /health/database.", type(exc).__name__
             )
-    if settings.sentinel_active_version == "v1":
-        sentinel_service.load_model()
-    else:
-        sentinel_v2_service.load_model()
-    from app.services import malware,privacy
+    from asyncio import to_thread
+
+    await to_thread(sentinel_service.load_model)
+    from app.services import malware
     from app.services.document_classifier import classifier
-    classifier.load()
-    privacy.load()
-    malware.health()
+    await to_thread(classifier.load)
+    await to_thread(malware.health)
     try:
         yield
     finally:
@@ -127,8 +124,7 @@ def database_health(db: Session = Depends(get_db)):
 @app.get("/health/ready")
 def readiness(db: Session = Depends(get_db)):
     database_health(db)
-    service = sentinel_service if settings.sentinel_active_version == "v1" else sentinel_v2_service
-    if not service.is_loaded:
+    if not sentinel_service.is_loaded:
         raise HTTPException(503, "Screening is unavailable.")
     return {"status": "ready"}
 
