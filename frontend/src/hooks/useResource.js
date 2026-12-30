@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import api from '../services/api/axios'
 
 // Keep only the current request. A scope change immediately hides prior data.
-export function useResource(url, revision = 0, delay = 0) {
+export function useResource(url, revision = 0, delay = 0, retain = false) {
   const [state, set] = useState({})
   useEffect(() => {
     if (!url) return
@@ -16,14 +16,32 @@ export function useResource(url, revision = 0, delay = 0) {
         })
         .catch((err) => {
           if (!controller.signal.aborted)
-            set({ error: err.message, url, revision })
+            set((old) => ({
+              ...(retain && old.url === url ? old : {}),
+              error: err.message,
+              url,
+              revision,
+            }))
         })
     }, delay)
     return () => {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [url, revision, delay])
+  }, [url, revision, delay, retain])
+  if (retain && state.url === url && state.data)
+    return {
+      ...state,
+      loading: state.revision !== revision,
+      replace: (data) =>
+        set((old) =>
+          old.url === url &&
+          old.revision === revision &&
+          old.data.version <= data.version
+            ? { ...old, data, error: null }
+            : old,
+        ),
+    }
   return state.url === url && state.revision === revision
     ? state
     : { loading: !!url }
