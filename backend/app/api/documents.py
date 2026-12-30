@@ -28,6 +28,7 @@ from app.db.database import get_db
 from app.db.models import Document, DocumentCategory, DocumentVersion
 from app.services import document_service, publishing_service
 from app.services.audit_service import record_audit_event
+from app.services.risk_engine import report_view
 from app.services.storage_service import resolve_storage_path
 
 router = APIRouter(
@@ -200,7 +201,7 @@ def _to_document_response(
         suspicious_probability=doc.suspicious_probability if report else None,
         model_version=doc.model_version if report else "Restricted",
         screening_summary=doc.screening_summary if report else "Restricted",
-        suspicious_chunks=(doc.suspicious_chunks or []) if report else [],
+        suspicious_chunks=[],
         created_at=doc.created_at,
         scanned_at=doc.scanned_at,
         publication_status=getattr(doc, "publication_status", "draft"),
@@ -250,7 +251,7 @@ def _to_version_response(ver: DocumentVersion) -> DocumentVersionResponse:
         suspicious_probability=ver.suspicious_probability,
         model_version=ver.model_version,
         screening_summary=ver.screening_summary,
-        suspicious_chunks=ver.suspicious_chunks or [],
+        suspicious_chunks=[],
         uploaded_by_user_id=ver.uploaded_by_user_id,
         uploaded_at=ver.uploaded_at,
         approved_by_user_id=ver.approved_by_user_id,
@@ -642,8 +643,11 @@ def security_report(
     if not v:
         raise HTTPException(404, "Version unavailable.")
     return {
-        "report": v.security_report,
+        "report": report_view(v.security_report, access, history=True),
         "version_id": v.id,
+        "requested_visibility": doc.intended_visibility if doc.origin == "member" else "private",
+        "visibility": doc.visibility if v.is_current_published else "internal",
+        "publication_status": doc.publication_status if v.id == doc.current_version_id else "unpublished",
         "filename": v.filename,
         "version": v.version_number,
         "id": v.document_id,
@@ -659,12 +663,10 @@ def rescan(
     document_id: str,
     request: Request,
     version: UUID | None = None,
-    confirm_privacy: bool = False,
+    clear_review: str | None = None,
     access: OrganizationAccess = Depends(permitted("documents.update")),
     db: Session = Depends(get_db),
 ):
-    from app.db.models import DocumentChunk
-    from app.services.risk_engine import persist
     from app.services.screening_service import rescreen
 
     doc = document_service.get_tenant_document(db, access=access, document_id=document_id)
@@ -677,12 +679,13 @@ def rescan(
     if not v or doc.archived or doc.origin != "member" and not document_service.can_publish(access):
         raise HTTPException(409, "Version unavailable.")
     old = v.security_report or {}
-    if confirm_privacy and (
+    if clear_review is not None and (
         not version
-        or not document_service.can_publish(access)
-        or old.get("privacy", {}).get("status") != "REVIEW"
+        or access.membership.role not in ("owner", "admin")
+        or old.get("final_decision") != "MANUAL_SECURITY_REVIEW"
+        or clear_review != old.get("started")
     ):
-        raise HTTPException(403, "Privacy confirmation unavailable.")
+        raise HTTPException(403, "Refresh the pending security report before clearance.")
     stamp, vid, updated = v.screened_at, v.id, doc.updated_at
     report = {
         "purpose": "external" if doc.origin == "external" else doc.intended_visibility,
@@ -695,7 +698,7 @@ def rescan(
             requested_download=doc.allow_public_download,
         )
     org = access.tenant.organization_id
-    result, chunks = rescreen(db, v, (tid, uid), report, uid)
+    result, chunks = rescreen(db, v, report, uid)
     access = permitted("documents.update")(
         require_organization_membership(org, request, access.user, db)
     )
@@ -711,41 +714,38 @@ def rescan(
     ):
         raise HTTPException(409, "Document changed. Refresh first.")
     if (
-        confirm_privacy or doc.publication_status == "published" or doc.origin == "external"
+        doc.publication_status == "published" or doc.origin == "external"
     ) and not document_service.can_publish(access):
         raise HTTPException(403, "Publisher access required.")
-    report["duplicate"] = old.get("duplicate", "NONE")
-    if (
-        confirm_privacy
-        and report["privacy"] == old["privacy"]
-        and report["final_decision"] in ("PRIVACY_REVIEW", "ELIGIBLE", "DUPLICATE_WARNING")
-    ):
-        report["privacy_confirmed"] = True
-        result.update(scan_status="safe", screening_summary=report["sentinel"]["screening_summary"])
-    persist(v, report)
-    for field, value in result.items():
-        setattr(v, field, value)
-    if (
-        v.scan_status == "safe"
-        and doc.origin == "member"
-        and not db.query(DocumentChunk).filter_by(version_id=vid).first()
-    ):
-        db.add_all(
-            DocumentChunk(
-                document_id=doc.id,
-                version_id=vid,
-                tenant_id=tid,
-                chunk_index=c["chunk_index"],
-                page_number=c.get("page"),
-                content=c["text"],
-            )
-            for c in chunks
-        )
+    peers = (
+        db.query(DocumentVersion)
+        .filter_by(tenant_id=tid, checksum_sha256=report["sha256"])
+        .filter(DocumentVersion.id != vid)
+    )
+    report["duplicate"] = (
+        "UNCHANGED"
+        if peers.filter_by(document_id=doc.id).first()
+        else "ORGANIZATION"
+        if peers.first()
+        else "NONE"
+    )
+    if clear_review is not None and access.membership.role not in ("owner", "admin"):
+        raise HTTPException(403, "Security reviewer access required.")
+    if clear_review is not None and report["final_decision"] == "MANUAL_SECURITY_REVIEW":
+        if (
+            old.get("sha256") != report["sha256"]
+            or old["sentinel"]["model_version"] != report["sentinel"]["model_version"]
+            or old["sentinel"].get("chunks") != report["sentinel"]["chunks"]
+        ):
+            raise HTTPException(409, "Screening changed. Rescan and inspect the latest result.")
+        report.update(review="clear", reviewed_by=str(uid))
+        result.update(scan_status="safe", screening_summary="Cleared by an authorized security reviewer.")
+    document_service.store_rescan(db, v, report, result, chunks, doc.origin)
     if vid == current:
         publish = bool(
             report["publication_eligible"]
             and document_service.can_publish(access)
-            and doc.publication_status in ("published", "draft")
+            and doc.publication_status == "published"
             and doc.public_title
             and doc.public_description
             and publishing_service.portal_open(access.tenant)
@@ -776,8 +776,9 @@ def rescan(
         entity_id=document_id,
         details={
             "decision": v.security_decision,
-            "privacy_confirmed": bool(report.get("privacy_confirmed")),
+            "security_clearance": report.get("review"),
+            "version": str(vid),
         },
     )
     db.commit()
-    return report
+    return report_view(report, access)
