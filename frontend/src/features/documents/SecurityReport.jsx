@@ -108,14 +108,11 @@ function Identification({ v }) {
       {v.match_status === 'MISMATCH' && (
         <p>
           This document appears to be a {label(detected)}. Check the selected
-          file, replace it or continue for manual review.
+          file against the requested type.
         </p>
       )}
       {v.match_status === 'UNCERTAIN' && (
-        <p>
-          We could not confidently identify this document. You may continue for
-          manual review once security checks pass.
-        </p>
+        <p>Automatic document identification is uncertain.</p>
       )}
       {unavailable && !skipped && (
         <p>Document identification is temporarily unavailable.</p>
@@ -176,13 +173,31 @@ export function Validation({ value: v, security, decision }) {
           {passed ? 'Passed' : title(security)}
         </dd>
         <dt>Organization review</dt>
-        <dd>{title(decision)}</dd>
+        <dd>
+          {decision === 'ACCEPTED' ? (
+            <span className="rounded bg-green-500/15 px-2 py-1 font-semibold text-success">
+              Accepted
+            </span>
+          ) : decision === 'REPLACEMENT_REQUIRED' ? (
+            'Replacement requested'
+          ) : (
+            title(decision)
+          )}
+        </dd>
       </dl>
+      {passed && v?.ocr === 'OCR_LOW_QUALITY' && (
+        <p>
+          We could not clearly read the text in this image. Upload a clearer
+          image or PDF.
+        </p>
+      )}
       {!passed && v && <p role="status">{v.action}</p>}
       {v?.duplicate && (
         <p>
           {v.duplicate === 'APPLICATION'
-            ? 'This file has already been uploaded in this application.'
+            ? 'This file is already attached to the ' +
+              (v.duplicate_requirement || 'another') +
+              ' requirement.'
             : 'This replacement is unchanged.'}
         </p>
       )}
@@ -215,7 +230,7 @@ export function SecurityReport({ file, report: r = file.report }) {
     s = r.sentinel,
     p = r.privacy
   const checks = [
-    ['Format', r.validation, r.error || r.mime],
+    ['Format', r.validation, r.validation === 'INVALID' ? r.error : r.mime],
     [
       'Malware',
       r.malware.status,
@@ -226,9 +241,23 @@ export function SecurityReport({ file, report: r = file.report }) {
     [
       'Text extraction',
       r.extraction,
-      'Readable text is required for screening',
+      r.error ||
+        (r.characters != null
+          ? r.characters +
+            ' characters · ' +
+            r.words +
+            ' words · ' +
+            r.pages_processed +
+            ' page(s)'
+          : 'Readable text is required for screening'),
     ],
-    ['OCR', r.ocr, 'Image and scanned page recognition'],
+    [
+      'OCR',
+      r.ocr,
+      r.ocr_confidence != null
+        ? 'Mean line confidence ' + percent(r.ocr_confidence)
+        : 'Image and scanned page recognition',
+    ],
     ['Prompt injection', s.scan_status, s.screening_summary],
     ['Document type', c.match_status, 'Advisory content prediction'],
     [
