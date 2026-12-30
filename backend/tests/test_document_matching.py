@@ -119,7 +119,6 @@ def test_regression():
     assert match(result, "CERTIFICATE")["match_status"] == "MISMATCH"
     r = {
         "malware": {"status": "INFECTED"},
-        "privacy": {"status": "CLEAR"},
         "classification": result,
         "sentinel": {"scan_status": "safe"},
         "purpose": "external",
@@ -245,6 +244,25 @@ def test_refresh_and_history(flow, monkeypatch):
         and final["spec"]["requirements"][0]["expected_type"] == "ANY_TYPE"
     )
     c(endpoint, "guest", {}, 409)
+    # Reviewers can update advisory identification without reopening approval.
+    with SessionLocal.begin() as db:
+        file = db.get(Attachment, fid)
+        saved = file.security_report
+        file.security_report = {
+            **saved,
+            "classification": {**saved["classification"], "policy_version": "obsolete"},
+        }
+        before = file.security_report
+    staff_endpoint = review + f"/files/{fid}/reclassify"
+    c(staff_endpoint, "member", {}, 403)
+    c(staff_endpoint, body={})
+    updated = c(review)
+    assert updated["status"] == "APPROVED"
+    assert updated["files"][0]["decision"] == "ACCEPTED"
+    assert updated["files"][0]["validation"]["expected_type"] == "ANY_TYPE"
+    assert not updated["files"][0]["refresh_type"]
+    with SessionLocal() as db:
+        assert db.get(Attachment, fid).security_report == before
 
 
 def test_certificate_pair():
