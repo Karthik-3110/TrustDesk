@@ -67,6 +67,7 @@ export function useTask() {
   return {
     busy,
     run,
+    refresh: () => refresh((x) => x + 1),
     rev,
     error,
     notice: (
