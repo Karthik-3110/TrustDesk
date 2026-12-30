@@ -59,6 +59,16 @@ class Settings:
         self.document_classifier_confidence_threshold = float(os.getenv("DOCUMENT_CLASSIFIER_CONFIDENCE_THRESHOLD", "0.80"))
         self.classification_margin = float(os.getenv("DOCUMENT_CLASSIFIER_MIN_MARGIN", "0.12"))
         self.classification_groups = int(os.getenv("DOCUMENT_CLASSIFIER_MIN_GROUPS", "3"))
+        self.category_groups = {
+            label: int(os.getenv(f"DOCUMENT_CLASSIFIER_{label}_GROUPS", str(default)))
+            for label, default in {
+                "CERTIFICATE": 2, "INVOICE": 3, "MARKSHEET": 3,
+                "RESUME": self.classification_groups, "POLICY": self.classification_groups,
+                "COVER_LETTER": self.classification_groups, "OFFER_LETTER": self.classification_groups,
+            }.items()
+        }
+        if min(self.category_groups.values()) < 2:
+            raise RuntimeError("At least two independent evidence groups are required.")
         if not (0 <= self.classification_margin <= 1 and self.classification_groups >= 3 and 0 <= self.document_classifier_confidence_threshold <= 1):
             raise ValueError("Invalid document classification settings.")
         self.clamav_enabled = os.getenv("CLAMAV_ENABLED", "true").lower() == "true"
