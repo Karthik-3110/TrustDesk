@@ -97,12 +97,13 @@ PHRASES = {
         "CANDIDATE": r"seat (?:no|number)|roll (?:no|number)",
     },
     "CERTIFICATE": {
-        "ATTESTATION": r"this is to certify|we hereby certify|certifies that",
-        "COMPLETION": r"has (?:successfully )?completed|course completion|participated in",
-        "AWARD": r"awarded to|presented to|conferred upon",
-        "CREDENTIAL": r"certificate (?:no|number|id)|credential (?:identifier|id)",
-        "TITLE": r"certificate of (?:achievement|completion|participation|appreciation)|completion certificate",
-        "ISSUER": r"issuing authority|authorized signatory",
+        "TITLE": r"certificate of (?:course completion|achievement|completion|participation|appreciation|excellence|recognition|internship|merit)|(?:academic|internship|hackathon|participation|achievement|completion|course) certificate|(?:digital (?:achievement )?|achievement )badge",
+        "AWARD": r"this is to certify|we hereby certify|certifies that|(?:has )?successfully (?:completed|participated|achieved)|has completed|participated in|awarded to|presented to|conferred upon|in recognition of|for completing|has demonstrated",
+        "RECIPIENT": r"(?:recipient(?: name)?|awardee|participant name)\s*[:\-]\s*[^\W\d_]+",
+        "ISSUER": r"issued by|issuing authority|issuer\s*:",
+        "CREDENTIAL": r"(?:certificate|credential|verification) (?:no|number|id|identifier)",
+        "DATE": r"completion date|date of (?:issue|completion)|course duration|(?:\d{1,2}[-/.]){2}\d{4}|\d{4}-\d\d-\d\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* (?:\d{1,2},? )?20\d\d",
+        "AUTHORIZATION": r"authori[sz]ed signatory|digitally signed|signature of|signed by",
     },
     "OFFER_LETTER": {
         "OFFER": r"offer of employment|offer letter|appointment letter|pleased to offer|offer you (?:the|a) (?:position|role)|employment offer",
@@ -137,7 +138,7 @@ PHRASES = {
 }
 ANCHORS = {
     "MARKSHEET": {"SUBJECTS", "MARKS", "GRADE_TABLE"},
-    "CERTIFICATE": {"ATTESTATION", "TITLE", "CREDENTIAL", "AWARD"},
+    "CERTIFICATE": {"TITLE", "CREDENTIAL", "AWARD"},
     "COVER_LETTER": {"APPLICATION", "SALUTATION"},
     "OFFER_LETTER": {"OFFER"},
     "INVOICE": {"INVOICE_ID", "TOTAL", "BILLING"},
@@ -163,11 +164,16 @@ def analyze(text):
                     groups[kind].append(key)
                     sections.append(key)
     for kind, patterns in PHRASES.items():
-        groups[kind].extend(
-            key
-            for key, pattern in patterns.items()
-            if re.search(r"(?<!\w)(?:" + pattern + r")(?!\w)", phrases)
-        )
+        used = []
+        for key, pattern in patterns.items():
+            for found in re.finditer(r"(?<!\w)(?:" + pattern + r")(?!\w)", phrases):
+                if any(
+                    found.start() < end and start < found.end() for start, end in used
+                ):
+                    continue
+                groups[kind].append(key)
+                used.append(found.span())
+                break
     if numbered >= 3:
         groups["POLICY"].append("NUMBERED_SECTIONS")
     if (
@@ -189,10 +195,11 @@ def analyze(text):
     return {k: v for k, v in groups.items() if v}, sections
 
 
-def supported(groups, minimum):
+def supported(groups, minimum, thresholds=None):
+    thresholds = thresholds or {"CERTIFICATE": 2}
     strong = []
     for kind, signals in groups.items():
-        if len(signals) < minimum:
+        if len(signals) < thresholds.get(kind, minimum):
             continue
         if kind == "RESUME":
             headings = set(signals).intersection(HEADINGS[kind])
@@ -202,6 +209,16 @@ def supported(groups, minimum):
                     {"EDUCATION", "EXPERIENCE", "PROJECTS", "INTERNSHIPS"}
                 )
                 and (len(headings) >= 3 or len(signals) >= 4)
+            ):
+                strong.append(kind)
+        elif kind == "CERTIFICATE":
+            # A generic date or signature alone cannot corroborate a title.
+            evidence = set(signals)
+            if (
+                "AWARD" in evidence
+                and evidence & {"TITLE", "CREDENTIAL", "ISSUER", "RECIPIENT"}
+            ) or (
+                "TITLE" in evidence and evidence & {"CREDENTIAL", "ISSUER", "RECIPIENT"}
             ):
                 strong.append(kind)
         elif ANCHORS[kind].intersection(signals):
