@@ -1,0 +1,14 @@
+{
+  "model": "sentinel_distilbert_v3_1",
+  "candidate_review_threshold": 0.9998130202293396,
+  "positive_label": 1,
+  "max_tokens": 512,
+  "chunk_chars": 800,
+  "overlap": 100,
+  "production_approved": false,
+  "seed": 42,
+  "epochs": 1,
+  "learning_rate": 5e-06,
+  "source": "arsentev-ai/arsguard-injections",
+  "new_chunks": 354
+}
