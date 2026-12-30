@@ -198,7 +198,7 @@ def upload(id: UUID, file: UploadFile, user: Actor, db: DB):
     uid = user.id
     db.rollback()
     report = {"purpose": "verification"}
-    result, _ = screening.screen(data, ext, (uid, id), report, (uid, id))
+    result, _ = screening.screen(data, ext, (uid, id), report)
     r = locked(db, id, user)
     t.require(r.stage in {"ready", "email_pending", "domain_pending"})
     scan = result["scan_status"]
@@ -277,7 +277,7 @@ def retry_evidence(id: UUID, eid: UUID, db: DB, user: Actor):
     t.require(e and (not e.security_report or e.processing_status in ("FAILED", "PENDING")))
     stamp = e.screened_at
     report = {"purpose": "verification"}
-    result, _ = screening.rescreen(db, e, (user.id, id), report, user.id)
+    result, _ = screening.rescreen(db, e, report, user.id)
     r = locked(db, id, user)
     e = db.query(Evidence).filter_by(request_id=id, id=eid).with_for_update().first()
     t.require(e and stamp == e.screened_at)
