@@ -50,7 +50,61 @@ def _get_ocr_engine() -> RapidOCR:
     return _ocr_engine
 
 
-def _run_ocr_on_image_bytes(image_bytes, scores):
+def _reading_quality(text, scores):
+    """Balance recognition confidence with coverage and plausible word boundaries."""
+    words = re.findall(r"[^\W\d_]+", text)
+    if not words or not scores:
+        return 0.0
+    letters = sum(map(len, words))
+    readable = sum(len(w) for w in words if 1 < len(w) <= 22)
+    return (
+        0.50 * np.mean(scores)
+        + 0.30 * readable / letters
+        + 0.12 * min(letters / 60, 1)
+        + 0.08 * min(len(words) / 10, 1)
+    )
+
+
+def _alternative_readings(image, recognize, text, confidence):
+    import cv2
+
+    gray = np.asarray(ImageOps.autocontrast(image.convert("L")))
+    if np.ptp(gray) < 5:
+        return
+    # Correct small, consistent text line slopes only. Large rotations are
+    # handled separately from EXIF and RapidOCR's 180-degree line classifier.
+    edges = cv2.Canny(gray, 60, 160)
+    segments = cv2.HoughLinesP(
+        edges,
+        1,
+        np.pi / 360,
+        50,
+        minLineLength=max(40, gray.shape[1] // 10),
+        maxLineGap=12,
+    )
+    if segments is not None:
+        angles = [
+            np.degrees(np.arctan2(y2 - y1, x2 - x1))
+            for x1, y1, x2, y2 in segments.reshape(-1, 4)
+        ]
+        slopes = [x for x in angles if abs(x) < 8]
+        if len(slopes) >= 3 and abs(np.median(slopes)) > 0.5:
+            h, w = gray.shape
+            matrix = cv2.getRotationMatrix2D(
+                (w / 2, h / 2), float(np.median(slopes)), 1
+            )
+            gray = cv2.warpAffine(gray, matrix, (w, h), borderValue=255)
+    if not text or (confidence and np.mean(confidence) < 0.65):
+        yield recognize(image.transpose(Image.Transpose.ROTATE_90))
+    if min(gray.shape) >= 32:
+        denoised = cv2.medianBlur(gray, 3)
+        mask = cv2.adaptiveThreshold(
+            denoised, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 35, 9
+        )
+        yield recognize(Image.fromarray(mask).convert("RGB"))
+
+
+def _run_ocr_on_image_bytes(image_bytes, scores, readings):
     with Image.open(io.BytesIO(image_bytes)) as img:
         if img.width * img.height > 24_000_000 or max(img.size) > 16000:
             raise ValueError("OCR pixel limit")
@@ -78,10 +132,12 @@ def _run_ocr_on_image_bytes(image_bytes, scores):
         ]
 
     text, confidence = recognize(image)
+    candidates = [(text, confidence.copy())]
     if len(text.split()) < 6 or (confidence and min(confidence) < 0.65):
         extra, alternate = recognize(
             ImageOps.autocontrast(image.convert("L")).convert("RGB")
         )
+        candidates.append((extra, alternate))
         # Retain the original reading for mandatory screening.
         if extra and not text:
             text, confidence = extra, alternate
@@ -98,6 +154,35 @@ def _run_ocr_on_image_bytes(image_bytes, scores):
                 ]
             )
             confidence.extend(alternate)
+
+    # Keep the original mandatory screening input intact. Alternatives are
+    # advisory and never replace the text used by the security pipeline.
+    def rank(item):
+        return _reading_quality(*item)
+
+    best = max(candidates, key=rank)
+    if rank(best) < 0.80 or (confidence and np.mean(confidence) < 0.65):
+        try:
+            if len(candidates) == 1:
+                gray = ImageOps.autocontrast(image.convert("L")).convert("RGB")
+                alternate = recognize(gray)
+                if rank(alternate) > rank(best):
+                    best = alternate
+            for candidate in (
+                _alternative_readings(image, recognize, *best)
+                if rank(best) < 0.80
+                else ()
+            ):
+                if rank(candidate) > rank(best):
+                    best = candidate
+                if rank(best) >= 0.90:
+                    break
+        except Exception as exc:  # noqa: BLE001 - optional preprocessing cannot invalidate the primary reading
+            logger.warning("Optional OCR pass unavailable (%s)", type(exc).__name__)
+    if not text and best[0]:
+        # A previously unreadable page must still go through mandatory checks.
+        text, confidence = best
+    readings.append(best)
     scores.extend(confidence)
     return text
 
@@ -111,6 +196,13 @@ class ExtractionResult:
     ocr: bool = False
     scores: list[float] | None = None
     processed: int | None = None
+
+    def classification_text(self):
+        return "\n".join(p.get("reading", p["text"]) for p in self.pages)
+
+    def classification_quality(self):
+        scores = [s for p in self.pages for s in p.get("reading_scores", [])]
+        return "LOW_QUALITY" if scores and np.mean(scores) < 0.65 else "COMPLETED"
 
     def metadata(self):
         text = " ".join(p["text"] for p in self.pages)
@@ -233,7 +325,9 @@ def _extract_pdf(file_path: Path) -> ExtractionResult:
         used_ocr = False
         scores = []
         for idx, page in enumerate(doc, start=1):
+            readings = []
             text = (page.get_text("text") or "").strip()
+            native = text
             if len(text) < 25 or text.count("\ufffd") > len(text) * 0.05:
                 try:
                     longest = max(page.rect.width, page.rect.height)
@@ -242,7 +336,9 @@ def _extract_pdf(file_path: Path) -> ExtractionResult:
                         raise ValueError("Page exceeds OCR pixel budget")
                     used_ocr = True
                     pix = page.get_pixmap(dpi=dpi)
-                    ocr_text = _run_ocr_on_image_bytes(pix.tobytes("png"), scores)
+                    ocr_text = _run_ocr_on_image_bytes(
+                        pix.tobytes("png"), scores, readings
+                    )
                     if ocr_text and text.casefold() not in ocr_text.casefold():
                         text = (text + "\n" + ocr_text).strip()
                     elif ocr_text:
@@ -263,7 +359,13 @@ def _extract_pdf(file_path: Path) -> ExtractionResult:
                         processed=idx - 1,
                     )
             if text:
-                pages.append({"page": idx, "text": text})
+                item = {"page": idx, "text": text}
+                if readings and readings[0][0]:
+                    reading, confidence = readings[0]
+                    if native and native.casefold() not in reading.casefold():
+                        reading = native + "\n" + reading
+                    item.update(reading=reading, reading_scores=confidence)
+                pages.append(item)
 
         if not pages:
             return ExtractionResult(
@@ -348,7 +450,8 @@ def _extract_image(file_path: Path) -> ExtractionResult:
         )
     try:
         scores = []
-        text = _run_ocr_on_image_bytes(raw_bytes, scores)
+        readings = []
+        text = _run_ocr_on_image_bytes(raw_bytes, scores, readings)
     except Exception as exc:  # noqa: BLE001 - contain native parser and OCR errors
         logger.warning("Unexpected OCR failure: %s", type(exc).__name__)
         return ExtractionResult(
@@ -371,83 +474,34 @@ def _extract_image(file_path: Path) -> ExtractionResult:
     return ExtractionResult(
         extraction_status="completed",
         page_count=1,
-        pages=[{"page": 1, "text": text}],
+        pages=[
+            {
+                "page": 1,
+                "text": text,
+                "reading": readings[0][0],
+                "reading_scores": readings[0][1],
+            }
+        ],
         ocr=True,
         scores=scores,
     )
 
 
-def chunk_extracted_pages(
-    pages: list[dict],
-    *,
-    chunk_size: int = 800,
-    overlap: int = 100,
-) -> list[dict]:
-    """
-    Split extracted pages into overlapping, sentence/word-aware chunks for Sentinel.
-    Preserves page references, avoids splitting words mid-token, and skips empty chunks.
-    """
-    chunks: list[dict] = []
-    chunk_index = 0
-
-    for page_item in pages:
-        page_num = page_item["page"]
-        text = page_item["text"].strip()
+def chunk_extracted_pages(pages, *, chunk_size, overlap):
+    """Fixed character windows within each whitespace-normalized page."""
+    chunks = []
+    for page in pages:
+        text = " ".join(page["text"].split())
         if not text:
-            continue
-
-        if len(text) <= chunk_size:
+            raise ValueError("Unreadable page")
+        for start in range(0, len(text), chunk_size - overlap):
             chunks.append(
                 {
-                    "chunk_index": chunk_index,
-                    "page": page_num,
-                    "text": text,
+                    "page": page["page"],
+                    "chunk_index": len(chunks),
+                    "text": text[start : start + chunk_size],
                 }
             )
-            chunk_index += 1
-            continue
-
-        start = 0
-        min_advance = max(1, chunk_size - overlap)
-        text_len = len(text)
-
-        while start < text_len:
-            raw_end = min(start + chunk_size, text_len)
-            end = raw_end
-
-            # Prefer breaking cleanly at a sentence or word boundary when not at end of page.
-            if raw_end < text_len:
-                search_start = start + max(chunk_size // 2, min_advance // 2)
-                window = text[search_start:raw_end]
-                best_split = -1
-                for marker in (". ", "! ", "? ", "\n", " "):
-                    pos = window.rfind(marker)
-                    if pos != -1:
-                        best_split = search_start + pos + (1 if marker != " " else 0)
-                        break
-                if best_split > start:
-                    end = best_split
-
-            segment = text[start:end].strip()
-            if segment:
-                chunks.append(
-                    {
-                        "chunk_index": chunk_index,
-                        "page": page_num,
-                        "text": segment,
-                    }
-                )
-                chunk_index += 1
-
-            if end >= text_len:
+            if start + chunk_size >= len(text):
                 break
-
-            next_start = max(start + 1, end - overlap)
-            # Snap next_start forward to a word boundary to avoid starting mid-word.
-            if next_start < text_len and not text[next_start].isspace():
-                space_pos = text.find(" ", next_start, min(text_len, next_start + 40))
-                if space_pos != -1 and space_pos < end:
-                    next_start = space_pos + 1
-            start = next_start
-
     return chunks
