@@ -14,7 +14,7 @@ import {
   Loading,
   useTask,
 } from './Shared'
-const categoriesByType = {
+export const categoriesByType = {
   RESUME: 'Resume',
   MARKSHEET: 'Marksheet / Academic transcript',
   CERTIFICATE: 'Certificate',
@@ -361,7 +361,7 @@ function Builder({ org, path, r, limits, close }) {
   }
   const payload = {
     ...p,
-    requirements: docs.map((d) => ({
+    requirements: docs.map(({ autoFormats, ...d }) => ({
       ...d,
       expected_type: resolved(d),
       suggested_type: !d.expected_type && !!resolved(d),
@@ -373,7 +373,17 @@ function Builder({ org, path, r, limits, close }) {
         ? { ...p, [k]: v }
         : {
             ...p,
-            requirements: docs.map((d, n) => (n === i ? { ...d, [k]: v } : d)),
+            requirements: docs.map((d, n) => {
+              if (n !== i) return d
+              const next = { ...d, [k]: v }
+              if (k === 'formats') next.autoFormats = false
+              if (next.autoFormats && ['name', 'expected_type'].includes(k))
+                next.formats =
+                  resolved(next) === 'CERTIFICATE'
+                    ? ['pdf', 'png', 'jpg', 'jpeg']
+                    : ['pdf']
+              return next
+            }),
           },
     )
     show({ ...errors, [(i ?? '') + k]: null, requirements: null })
@@ -501,7 +511,13 @@ function Builder({ org, path, r, limits, close }) {
         expected_type: null,
         name: preset === 'Custom document' ? '' : preset,
         required: true,
-        formats: preset === 'Photograph' ? ['jpg', 'png'] : ['pdf'],
+        autoFormats: preset !== 'Photograph',
+        formats:
+          preset === 'Photograph'
+            ? ['jpg', 'png']
+            : suggest(preset, limits.type_aliases).includes('CERTIFICATE')
+              ? ['pdf', 'png', 'jpg', 'jpeg']
+              : ['pdf'],
         mb: Math.min(5, limits.mb),
         files: 1,
         description: '',
