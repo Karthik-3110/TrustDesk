@@ -2,8 +2,8 @@
 
 import argparse
 
-from sqlalchemy import select
 from fastapi import HTTPException
+from sqlalchemy import select
 
 from app.db.database import SessionLocal
 from app.db.models import Document, DocumentVersion

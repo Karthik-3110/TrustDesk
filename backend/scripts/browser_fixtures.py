@@ -2,8 +2,10 @@
 
 import os
 from pathlib import Path
+
 import pymupdf
 from firebase_admin import auth
+
 from app.core.firebase import get_firebase_app
 
 if (
@@ -38,7 +40,7 @@ for name in ("policy", "internal", "cancel"):
 
 # Isolated organization for the three-account request exchange browser test.
 from app.db.database import SessionLocal
-from app.db.models import Tenant, User, Membership
+from app.db.models import Membership, Tenant, User
 
 with SessionLocal.begin() as db:
     owner = db.query(User).filter_by(firebase_uid="e2e-admin").first()
@@ -51,22 +53,29 @@ with SessionLocal.begin() as db:
         )
         db.add(owner)
         db.flush()
-    tenant = db.query(Tenant).filter_by(slug="qa-exchange").first()
-    if not tenant:
-        tenant = Tenant(
-            name="Exchange QA",
-            slug="qa-exchange",
-            organization_type="Education",
-            official_email=owner.email,
-            verification="verified",
-            status="active",
-            created_by_user_id=owner.id,
-            public_discoverable=True,
-            public_portal_enabled=True,
-        )
-        db.add(tenant)
-        db.flush()
-        db.add(Membership(tenant_id=tenant.id, user_id=owner.id, role="owner"))
+
+    def ensure_workspace(slug, name):
+        tenant = db.query(Tenant).filter_by(slug=slug).first()
+        if not tenant:
+            tenant = Tenant(
+                name=name,
+                slug=slug,
+                organization_type="Education",
+                official_email=owner.email,
+                verification="verified",
+                status="active",
+                created_by_user_id=owner.id,
+                public_discoverable=True,
+                public_portal_enabled=True,
+            )
+            db.add(tenant)
+            db.flush()
+            db.add(Membership(tenant_id=tenant.id, user_id=owner.id, role="owner"))
+
+        return tenant
+
+    tenant = ensure_workspace("qa-exchange", "Exchange QA")
+    ensure_workspace("qa-library", "Library QA")
 
     reviewer = db.query(User).filter_by(firebase_uid="e2e-reviewer").first()
     if not reviewer:
@@ -78,5 +87,9 @@ with SessionLocal.begin() as db:
         )
         db.add(reviewer)
         db.flush()
-    if not db.query(Membership).filter_by(tenant_id=tenant.id, user_id=reviewer.id).first():
+    if (
+        not db.query(Membership)
+        .filter_by(tenant_id=tenant.id, user_id=reviewer.id)
+        .first()
+    ):
         db.add(Membership(tenant_id=tenant.id, user_id=reviewer.id, role="reviewer"))

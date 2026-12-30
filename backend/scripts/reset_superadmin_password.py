@@ -1,4 +1,4 @@
-"""Server-side emergency password reset for the independent TrustDesk Super Admin.
+r"""Server-side emergency password reset for the independent TrustDesk Super Admin.
 
 Usage (requires authorized shell access to the backend environment):
     cd backend
@@ -13,14 +13,16 @@ Security guarantees:
 """
 import getpass
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from argon2.exceptions import HashingError
 from fastapi import HTTPException
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.superadmin import (
     hash_password,
@@ -49,7 +51,7 @@ def main() -> int:
     db = SessionLocal()
     try:
         admin = db.query(PlatformAdmin).filter(PlatformAdmin.id == 1).first()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         if admin is None:
             admin = PlatformAdmin(
                 id=1,
@@ -79,7 +81,7 @@ def main() -> int:
             f"Super Admin password updated successfully. Revoked {revoked_count} active session(s)."
         )
         return 0
-    except Exception as exc:
+    except (SQLAlchemyError, HashingError) as exc:
         db.rollback()
         print(f"Error: Failed to reset Super Admin password ({type(exc).__name__}).", file=sys.stderr)
         return 1
