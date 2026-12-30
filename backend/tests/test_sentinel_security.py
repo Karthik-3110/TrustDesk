@@ -7,12 +7,9 @@ from unittest.mock import Mock
 
 import docx
 import pytest
+from document_helpers import action, draft, pdf, publish, upload
 from fastapi import HTTPException
 from PIL import Image
-from test_document_workflows import pdf
-from test_document_workflows import workspace as workspace  # noqa: PLC0414
-from test_exchange import action, draft, publish, upload
-from test_exchange import flow as flow  # noqa: PLC0414
 
 from app.core.config import settings
 from app.services import malware

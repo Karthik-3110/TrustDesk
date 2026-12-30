@@ -1,4 +1,3 @@
-from trust_helpers import admin_headers, ready
 import io
 import re
 import uuid
@@ -9,6 +8,7 @@ import pymupdf as fitz
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 from sqlalchemy import text
+from trust_helpers import admin_headers, create_verified_user, ready
 
 from app.db.database import SessionLocal
 from app.db.models import (
@@ -63,23 +63,6 @@ def _make_docx_bytes(paragraphs: list[str]) -> bytes:
     buf = io.BytesIO()
     d.save(buf)
     return buf.getvalue()
-
-
-def _create_verified_user(prefix: str) -> dict:
-    uid = f"test_sen_{prefix}_{uuid.uuid4().hex[:10]}"
-    claims = {
-        "uid": uid,
-        "email": f"{uid}@example.com",
-        "email_verified": True,
-        "name": f"Sentinel {prefix.upper()}",
-    }
-    with patch("app.core.security.verify_firebase_id_token", return_value=claims):
-        res = client.post(
-            "/api/auth/session",
-            headers={"Authorization": f"Bearer token-{uid}"},
-        )
-        assert res.status_code == 200, res.text
-        return res.json()
 
 
 def _cleanup(
@@ -158,9 +141,9 @@ def test_sentinel_model_and_document_screening():
     sentinel_service.load_model()
     classifier.load()
     # Full end-to-end API + PostgreSQL + OCR + multi-tenant tests
-    superadmin = _create_verified_user("super")
-    user_a = _create_verified_user("user_a")
-    user_b = _create_verified_user("user_b")
+    superadmin = create_verified_user(client, "super")
+    user_a = create_verified_user(client, "user_a")
+    user_b = create_verified_user(client, "user_b")
 
     created_requests: list[str] = []
     created_tenants: list[str] = []

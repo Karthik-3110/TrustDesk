@@ -5,8 +5,7 @@ import math
 from types import SimpleNamespace
 
 import pytest
-from test_document_workflows import pdf
-from test_document_workflows import workspace as workspace  # noqa: PLC0414
+from document_helpers import pdf
 
 from app.core.config import settings
 from app.db.database import SessionLocal
@@ -226,8 +225,8 @@ def test_incomplete_and_timeout(monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(
             screening,
-            "extract_text_from_file",
-            lambda _: ExtractionResult("completed", 2, [{"page": 1, "text": POLICY}]),
+            "extract_text",
+            lambda *_: ExtractionResult("completed", 2, [{"page": 1, "text": POLICY}]),
         )
         result, _ = screening.screen(data, ".pdf", ("test", None), report)
         assert result["scan_status"] == "failed" and report["extraction"] == "failed"
@@ -258,8 +257,8 @@ def test_retired_review_migration(workspace, monkeypatch):
     from importlib import import_module
 
     from app.db.models import Document
-    from scripts.rescan_retired_reviews import refresh
     from app.services import malware
+    from scripts.rescan_retired_reviews import refresh
 
     migration = import_module(
         "migrations.versions.e417bd38a621_retire_document_privacy"
