@@ -1,19 +1,21 @@
 import secrets
 from datetime import timedelta
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 
-from app.api.trust import DB, Actor
+from app.core.security import Actor
 from app.core.superadmin import require_superadmin
 from app.core.tenant import (
+    OrganizationAccess,
     permitted,
     require_organization_membership,
     require_organization_owner,
 )
+from app.db.database import DB
 from app.db.models import (
     AuditLog,
     Document,
@@ -48,14 +50,20 @@ def log(db, a, action, resource, id):
 
 
 @router.post(base + "/leave")
-def leave(db: DB, a=Depends(require_organization_membership)):
+def leave(
+    db: DB, a: Annotated[OrganizationAccess, Depends(require_organization_membership)]
+):
     require(a.membership.role != "owner", "Transfer ownership before leaving.")
     db.delete(a.membership)
     return log(db, a, "membership.left", "user", a.user.id)
 
 
 @router.post(base + "/transfer/{user_id}")
-def transfer(user_id: str, db: DB, a=Depends(require_organization_owner)):
+def transfer(
+    user_id: str,
+    db: DB,
+    a: Annotated[OrganizationAccess, Depends(require_organization_owner)],
+):
     target = (
         db.query(Membership)
         .join(User)
@@ -76,10 +84,21 @@ def transfer(user_id: str, db: DB, a=Depends(require_organization_owner)):
 
 
 @router.post(base + "/invitations/{id}/resend")
-def resend(id: UUID, db: DB, a=Depends(permitted("members.invite"))):
-    i = db.query(Invitation).filter_by(id=id, tenant_id=a.tenant.id).with_for_update().first()
+def resend(
+    id: UUID,
+    db: DB,
+    a: Annotated[OrganizationAccess, Depends(permitted("members.invite"))],
+):
+    i = (
+        db.query(Invitation)
+        .filter_by(id=id, tenant_id=a.tenant.id)
+        .with_for_update()
+        .first()
+    )
     require(
-        i and i.status in ("expired", "pending") and (i.role != "admin" or a.membership.role == "owner")
+        i
+        and i.status in ("expired", "pending")
+        and (i.role != "admin" or a.membership.role == "owner")
     )
     require(
         not db.query(Invitation)
@@ -95,17 +114,38 @@ def resend(id: UUID, db: DB, a=Depends(permitted("members.invite"))):
     i.token_hash = _hash_token(secrets.token_urlsafe(32))
     i.expires_at = now() + timedelta(days=7)
     i.status = "pending"
-    recipient = db.query(User).filter(func.lower(User.email) == i.invited_email.lower()).first()
+    recipient = (
+        db.query(User).filter(func.lower(User.email) == i.invited_email.lower()).first()
+    )
     if recipient:
-        db.add(Notification(user_id=recipient.id, message="Invitation renewed for " + a.tenant.name))
+        db.add(
+            Notification(
+                user_id=recipient.id, message="Invitation renewed for " + a.tenant.name
+            )
+        )
     return log(db, a, "invitation.resent", "invitation", id)
 
 
 @router.get(base + "/overview")
-def overview(db: DB, a=Depends(require_organization_membership)):
+def overview(
+    db: DB, a: Annotated[OrganizationAccess, Depends(require_organization_membership)]
+):
     docs = visible_documents(db, a).filter_by(archived=False)
-    counts = dict(
-        docs.with_entities(Document.scan_status, func.count()).group_by(Document.scan_status).all()
+    # Group the already tenant- and role-filtered rows once.
+    rows = (
+        docs.with_entities(
+            Document.scan_status,
+            func.count(),
+            func.count().filter(
+                Document.visibility == "internal", Document.origin == "member"
+            ),
+            func.count().filter(Document.publication_status == "published"),
+            func.count().filter(
+                Document.origin == "external", Document.review_status == "received"
+            ),
+        )
+        .group_by(Document.scan_status)
+        .all()
     )
     activity = (
         db.query(AuditLog)
@@ -113,29 +153,34 @@ def overview(db: DB, a=Depends(require_organization_membership)):
         .order_by(AuditLog.created_at.desc())
         .limit(10)
     )
-    return dict(
-        verification=a.tenant.verification,
-        screening=counts,
-        internal=docs.filter_by(visibility="internal", origin="member").count(),
-        published=docs.filter_by(publication_status="published").count(),
-        pending=docs.filter_by(origin="external", review_status="received").count(),
-        activity=[
+    return {
+        "verification": a.tenant.verification,
+        "screening": {status: count for status, count, *_ in rows},
+        "internal": sum(row[2] for row in rows),
+        "published": sum(row[3] for row in rows),
+        "pending": sum(row[4] for row in rows),
+        "activity": [
             {"action": e.action, "at": e.created_at}
             for e in activity
             if not e.action.startswith("application.")
         ],
-    )
+    }
 
 
 @router.get(base + "/audit")
-def audit(db: DB, page: int = 1, a=Depends(permitted("audit.read"))):
+def audit(
+    db: DB,
+    page: int = 1,
+    *,
+    a: Annotated[OrganizationAccess, Depends(permitted("audit.read"))],
+):
     return [
-        dict(
-            action=e.action,
-            at=e.created_at,
-            actor=e.actor_user_id or e.details.get("actor_id"),
-            resource=e.entity_id,
-        )
+        {
+            "action": e.action,
+            "at": e.created_at,
+            "actor": e.actor_user_id or e.details.get("actor_id"),
+            "resource": e.entity_id,
+        }
         for e in db.query(AuditLog)
         .filter_by(tenant_id=a.tenant.id)
         .order_by(AuditLog.created_at.desc())
@@ -147,7 +192,11 @@ def audit(db: DB, page: int = 1, a=Depends(permitted("audit.read"))):
 @router.get("/me/feed")
 def feed(db: DB, user: Actor):
     recent = (
-        db.query(Document.id, Document.public_title, func.max(AuditLog.created_at).label("last"))
+        db.query(
+            Document.id,
+            Document.public_title,
+            func.max(AuditLog.created_at).label("last"),
+        )
         .join(Tenant, Tenant.id == Document.tenant_id)
         .join(AuditLog, AuditLog.entity_id == Document.id)
         .filter(
@@ -160,16 +209,16 @@ def feed(db: DB, user: Actor):
         .order_by(func.max(AuditLog.created_at).desc())
         .limit(8)
     )
-    return dict(
-        notifications=[
-            dict(message=n.message, at=n.created_at)
+    return {
+        "notifications": [
+            {"message": n.message, "at": n.created_at}
             for n in db.query(Notification)
             .filter_by(user_id=user.id)
             .order_by(Notification.created_at.desc())
             .limit(25)
         ],
-        recent=[dict(row._mapping) for row in recent],
-    )
+        "recent": [dict(row._mapping) for row in recent],
+    }
 
 
 class Report(BaseModel):
@@ -214,13 +263,13 @@ def report(slug: str, body: Report, user: Actor, db: DB):
 @router.get("/admin/reports", dependencies=[Depends(require_superadmin)])
 def reports(db: DB):
     return [
-        dict(
-            organization=o.organization_id,
-            kind=r.kind,
-            message=r.message,
-            reporter=r.user_id,
-            at=r.created_at,
-        )
+        {
+            "organization": o.organization_id,
+            "kind": r.kind,
+            "message": r.message,
+            "reporter": r.user_id,
+            "at": r.created_at,
+        }
         for r, o in db.query(OrganizationReport, Tenant)
         .join(Tenant)
         .filter(OrganizationReport.kind.in_(["impersonation", "ownership dispute"]))

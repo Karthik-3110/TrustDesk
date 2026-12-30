@@ -1,16 +1,15 @@
-from typing import Literal
+from datetime import UTC, datetime
+from typing import Annotated, Literal
 from uuid import UUID
-from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Query
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 
 from app.api.documents import _to_document_response, upload_response
 from app.core.config import settings
-from app.core.security import get_current_user
+from app.core.security import Actor
 from app.core.tenant import OrganizationAccess, permitted
-from app.db.database import get_db
-from app.db.models import Tenant, User, Document
+from app.db.database import DB
+from app.db.models import Document, Tenant
 from app.services.audit_service import record_audit_event
 from app.services.document_service import process_document_upload
 from app.services.public_library_service import _public_org_filter
@@ -20,7 +19,7 @@ router = APIRouter(prefix="/api", tags=["uploads"])
 
 
 @router.get("/uploads/limits")
-def limits(_: User = Depends(get_current_user)):
+def limits(_: Actor):
     return {
         "files": settings.max_upload_files,
         "bytes": settings.max_upload_bytes,
@@ -29,30 +28,29 @@ def limits(_: User = Depends(get_current_user)):
 
 
 @router.get("/uploads/{request_id}")
-def progress(request_id: UUID, user: User = Depends(get_current_user)):
+def progress(request_id: UUID, user: Actor):
     return {"stage": stage_for(user.id, request_id)}
 
 
 @router.post("/public/organizations/{slug}/submissions", status_code=201)
 def submit(
     slug: str,
-    file: UploadFile = File(...),
-    request_id: UUID | None = Form(None),
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    file: Annotated[UploadFile, File()],
+    request_id: Annotated[UUID | None, Form()] = None,
+    *,
+    user: Actor,
+    db: DB,
 ):
     tenant = db.query(Tenant).filter(Tenant.slug == slug, _public_org_filter()).first()
     if not tenant:
         raise HTTPException(404, "Organization unavailable.")
-    access=OrganizationAccess(tenant,None,user)
+    access = OrganizationAccess(tenant, None, user)
     doc = process_document_upload(db, upload=file, request_id=request_id, access=access)
-    return upload_response(db,doc,access)
+    return upload_response(db, doc, access)
 
 
 @router.get("/me/submissions")
-def mine(
-    page: int = Query(1, ge=1), user: User = Depends(get_current_user), db: Session = Depends(get_db)
-):
+def mine(page: int = Query(1, ge=1), *, user: Actor, db: DB):
     return [
         dict(row._mapping)
         for row in db.query(
@@ -76,19 +74,24 @@ def mine(
 def review(
     document_id: str,
     decision: Literal["reviewed", "declined"],
-    access: OrganizationAccess = Depends(permitted("documents.review")),
-    db: Session = Depends(get_db),
+    access: Annotated[OrganizationAccess, Depends(permitted("documents.review"))],
+    db: DB,
 ):
     doc = (
         db.query(Document)
-        .filter_by(id=document_id, tenant_id=access.tenant.id, origin="external", archived=False)
+        .filter_by(
+            id=document_id,
+            tenant_id=access.tenant.id,
+            origin="external",
+            archived=False,
+        )
         .with_for_update()
         .first()
     )
     if not doc:
         raise HTTPException(404, "Submission not found.")
     doc.review_status = decision
-    doc.updated_at = datetime.now(timezone.utc)
+    doc.updated_at = datetime.now(UTC)
     record_audit_event(
         db,
         tenant_id=doc.tenant_id,
