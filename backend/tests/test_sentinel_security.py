@@ -15,17 +15,16 @@ from test_exchange import action, draft, publish, upload
 from test_exchange import flow as flow  # noqa: PLC0414
 
 from app.core.config import settings
-from app.services import malware, privacy
+from app.services import malware
 from app.services.document_classifier import Classifier, classifier
 from app.services.file_validation import detect, structure, validate_upload
 from app.services.risk_engine import decide
-from app.services.screening_service import cache_key
-from app.services.sentinel_v2_service import sentinel_v2_service
+from app.services.sentinel_service import sentinel_service
 from app.services.storage_service import compute_sha256
 
 
 def test_real_engines(workspace, monkeypatch):
-    assert sentinel_v2_service.is_loaded
+    assert sentinel_service.is_loaded
     assert set(map(str, classifier.model.classes_)) == set(classifier.labels)
     assert classifier.classify("", "RESUME")["confidence"] is None
     text = "Annual leave policy for staff. Employees receive twenty days of annual leave."
@@ -42,17 +41,7 @@ def test_real_engines(workspace, monkeypatch):
     missing = Classifier()
     missing.load()
     assert missing.classify(text)["match_status"] == "UNAVAILABLE"
-    assert sentinel_v2_service.is_loaded
-    findings = privacy.detect(
-        "Email alice@example.com phone +91 9876543210 PAN ABCPD1234E Aadhaar 2345 6789 1234"
-    )
-    assert {x["type"] for x in findings["categories"]} >= {
-        "PHONE_NUMBER",
-        "EMAIL_ADDRESS",
-        "IN_PAN",
-        "IN_AADHAAR",
-    }
-    assert "alice" not in json.dumps(findings)
+    assert sentinel_service.is_loaded
 
 
 def test_real_clamav():
@@ -112,12 +101,11 @@ def test_invalid(monkeypatch):
             )
 
 
-def test_policy_and_cache():
+def test_policy_and_fingerprint():
     r = {
         "sha256": compute_sha256(b"a"),
         "malware": {"version": "a", "signature": 1, "status": "CLEAN"},
         "classification": {"match_status": "MISMATCH"},
-        "privacy": {"status": "REVIEW"},
         "sentinel": {"scan_status": "safe", "model_version": "v2"},
         "purpose": "external",
         "validation": "VALID",
@@ -125,13 +113,9 @@ def test_policy_and_cache():
         "duplicate": "NONE",
     }
     assert r["sha256"] == compute_sha256(b"a") != compute_sha256(b"b")
-    k = cache_key("one", r)
-    assert k != cache_key("two", r)
-    r["malware"]["signature"] = 2
-    assert k != cache_key("one", r)
     assert decide(r)["submission_eligible"] and r["final_decision"] == "BUSINESS_REVIEW"
     r.update(purpose="public")
-    assert decide(r)["final_decision"] == "PRIVACY_REVIEW"
+    assert decide(r)["publication_eligible"] and r["security_status"] == "SAFE"
     r["sentinel"]["scan_status"] = "suspicious"
     assert decide(r)["final_decision"] == "RESTRICTED_SECURITY_REVIEW"
     r["malware"]["status"] = "INFECTED"
@@ -161,7 +145,7 @@ def test_reports_and_retry(workspace, monkeypatch):
         == "PENDING"
     )
     result = api.post(path + "/rescan", headers=owner)
-    assert result.json()["security_status"] == "CLEARED", result.text
+    assert result.json()["security_status"] == "SAFE", result.text
     monkeypatch.setattr(malware, "scan", lambda data: {"status": "INFECTED"})
     assert api.post(path + "/rescan", headers=owner).json()["final_decision"] == "QUARANTINE"
     assert api.get(path + "/preview", headers=owner).status_code == 403
@@ -192,7 +176,7 @@ def test_application_reports(flow, monkeypatch):
     c(incoming, "member", status=403)
 
 
-def test_public_privacy_confirmation(flow):
+def test_public_contact_details(flow):
     c, p, _ = flow
     base = p.replace("/exchange", "") + "/documents"
 
@@ -208,23 +192,14 @@ def test_public_privacy_confirmation(flow):
         )
 
     doc = send("Employee contact information. For questions contact alice@example.com today.")
-    assert doc["intended_visibility"] == "public" and doc["publication_status"] != "published"
+    assert doc["intended_visibility"] == "public" and doc["publication_status"] == "published"
     path = base + "/" + doc["document_id"]
     report = c(path + "/security-report")
-    assert report["report"]["final_decision"] == "PRIVACY_REVIEW"
+    assert report["report"]["security_status"] == "SAFE"
+    assert report["publication_status"] == "published"
+    assert "privacy" not in json.dumps(report).lower()
     assert "alice@example.com" not in json.dumps(report)
-    c(path + "/rescan?confirm_privacy=true", body={}, status=403)
-    approved = c(path + "/rescan?confirm_privacy=true&version=" + report["version_id"], body={})
-    assert approved["publication_eligible"]
-    assert c(path)["publication_status"] == "published"
-    private = send("Employee payroll registration form. PAN ABCPD1234E for internal use only.")
-    path = base + "/" + private["document_id"]
-    assert private["publication_status"] != "published"
-    c(
-        path + "/rescan?confirm_privacy=true&version=" + private["current_version_id"],
-        body={},
-        status=403,
-    )
+    assert c(path + "/rescan", body={})["publication_eligible"]
 
 
 def test_legacy_review_retry(flow, monkeypatch):
