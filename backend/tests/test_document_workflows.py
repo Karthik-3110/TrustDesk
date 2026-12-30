@@ -1,6 +1,6 @@
 from trust_helpers import admin_headers
 
-"""Real PostgreSQL, filesystem and V2.1. Only the Firebase boundary uses test identities."""
+"""Real PostgreSQL, filesystem and V3.1. Only the Firebase boundary uses test identities."""
 
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
@@ -116,7 +116,7 @@ def test_document_lifecycle(workspace):
     assert {c["document_id"] for c in ask()} == {did}
     assert send({}, role="member", path=path + "/versions").status_code == 403
     flagged = send({}, unsafe, path=path + "/versions").json()
-    assert flagged["scan_status"] == "suspicious"
+    assert flagged["scan_status"] == "requires_review"
     assert api.get(read).json()["version_number"] == 1
     assert api.post(path + "/versions/" + flagged["id"] + "/approve", headers=owner).status_code == 409
     assert api.post(path + "/unpublish", headers=owner).status_code == 200
@@ -283,8 +283,8 @@ def test_directory_missing_column_is_sanitized(workspace, monkeypatch, caplog, e
     assert api.get("https://testserver/api/public/organizations").status_code == 200
 
 
-def test_failed_retry_and_concurrent_replay(workspace, tmp_path):
-    from app.services.sentinel_v2_service import sentinel_v2_service
+def test_failed_retry_and_concurrent_replay(workspace, monkeypatch):
+    from app.services.sentinel_service import sentinel_service
 
     api, h, org = workspace
     base = "/api/organizations/" + org["organization_id"] + "/documents"
@@ -299,12 +299,10 @@ def test_failed_retry_and_concurrent_replay(workspace, tmp_path):
             headers=h["owner"],
         ).json()
 
-    sentinel_v2_service.load_model(tmp_path)
-    try:
+    with monkeypatch.context() as patch:
+        patch.setattr(sentinel_service, "_model", None)
         failed = upload()
         assert failed["scan_status"] == "failed"
-    finally:
-        sentinel_v2_service.load_model()
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(lambda _: upload(), range(2)))
     assert all(d["document_id"] == failed["document_id"] and d["scan_status"] == "safe" for d in results)
