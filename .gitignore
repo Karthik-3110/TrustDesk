@@ -47,5 +47,24 @@ ml/document_classifier/C_distilbert/
 ml/document_classifier/B_logistic.joblib
 ml/document_classifier/test_predictions.csv
 ml/document_classifier/epochs.csv
-!ml/document_classifier/A_tfidf.joblib
 !ml/document_classifier/labels.json
+
+# Local training data, private document exports and model checkpoints
+ml/datasets/**/*.json*
+ml/datasets/**/*.txt
+ml/datasets/**/*.xlsx
+ml/datasets/**/*.zip
+ml/datasets/**/*.pdf
+ml/datasets/**/*.docx
+ml/datasets/**/*.png
+ml/datasets/**/*.jpg
+ml/**/checkpoint-*/
+ml/**/*.pt
+ml/**/*.pth
+ml/**/*.bin
+ml/**/*.onnx
+ml/**/*.pkl
+ml/**/*.joblib
+!ml/document_classifier/A_tfidf.joblib
+**/uploads/
+**/private_datasets/
