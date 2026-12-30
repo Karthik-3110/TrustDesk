@@ -39,15 +39,9 @@ services:
         value: /var/data/documents
       - key: CLAMAV_HOST
         sync: false
-      - key: SENTINEL_ACTIVE_VERSION
-        value: v2
-      - key: SENTINEL_V2_MODEL_DIR
-        value: /var/data/sentinel_v2_improved_distilbert
-      - key: SENTINEL_V2_MODEL_VERSION
-        value: sentinel_distilbert_v2_1
-      - key: SENTINEL_V2_MAX_LENGTH
-        value: "256"
-      - key: SENTINEL_THRESHOLD
-        value: "0.60"
-      - key: SENTINEL_REVIEW_THRESHOLD
-        value: "0.50"
+      - key: SENTINEL_MODEL_PATH
+        value: /var/data/sentinel_distilbert_v3_1
+      - key: SENTINEL_DEVICE
+        value: auto
+      - key: SENTINEL_BATCH_SIZE
+        value: "8"
