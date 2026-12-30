@@ -4,9 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from test_document_workflows import workspace as workspace  # noqa: PLC0414
-from test_exchange import action, draft, publish, upload
-from test_exchange import flow as flow  # noqa: PLC0414
+from document_helpers import action, draft, publish, upload
 
 from app.db.database import SessionLocal
 from app.db.models import Attachment
@@ -197,7 +195,7 @@ def test_refresh_and_history(flow, monkeypatch):
     c(path, "member", change, 403, method="PUT")
     with monkeypatch.context() as patch:
         patch.setattr(
-            "app.services.document_matching.extract_text_from_file",
+            "app.services.document_matching.extract_text",
             Mock(side_effect=AssertionError),
         )
         c(path, body=change, method="PUT")
