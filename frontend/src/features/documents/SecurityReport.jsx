@@ -11,7 +11,7 @@ const when = (value) =>
   value ? new Date(value).toLocaleString() : 'Not scanned'
 function Status({ value }) {
   const ok = [
-    'CLEARED',
+    'SAFE', 'NONE', 'OCR_COMPLETED', 'CLEARED',
     'CLEAN',
     'VALID',
     'MATCH',
@@ -21,7 +21,7 @@ function Status({ value }) {
     'CLEAR',
   ].includes(value)
   const alert = [
-    'QUARANTINE',
+    'BLOCKED', 'REJECT_UPLOAD', 'QUARANTINE',
     'INFECTED',
     'INVALID',
     'suspicious',
@@ -31,8 +31,10 @@ function Status({ value }) {
     <span
       className={
         'inline-flex rounded px-2 py-1 text-xs font-semibold capitalize ' +
-        (['NOT_APPLICABLE', 'UNAVAILABLE'].includes(value)
+        (['NOT_APPLICABLE', 'UNAVAILABLE', 'NOT_RUN', 'OCR_NOT_REQUIRED'].includes(value)
           ? 'bg-slate-100 text-slate-700'
+          : ['PROCESSING_PENDING','PENDING','SCANNING','PROCESSING'].includes(value)
+            ? 'bg-blue-100 text-blue-900'
           : value === 'MISMATCH'
             ? 'bg-orange-100 text-orange-900'
             : ok
@@ -49,74 +51,58 @@ function Status({ value }) {
 
 const title = (value) => label(value).replace(/^./, (c) => c.toUpperCase())
 const matches = {
+  SAFE: 'SAFE',
+  REVIEW: 'REVIEW',
+  BLOCKED: 'BLOCKED',
+  PROCESSING: 'PROCESSING',
   MATCH: 'Matched',
   MISMATCH: 'Mismatch',
   UNCERTAIN: 'Uncertain',
   UNAVAILABLE: 'Identification unavailable',
-  NOT_APPLICABLE: 'No restriction',
+  NOT_APPLICABLE: 'Not required',
 }
 const colors = {
   MATCH: 'text-emerald-800 bg-emerald-50',
   MISMATCH: 'text-orange-900 bg-orange-100',
   UNCERTAIN: 'text-amber-900 bg-amber-100',
 }
+const reasons = {
+  INSUFFICIENT_TEXT: 'Insufficient readable text.',
+  LOW_QUALITY_OCR: 'Low image quality.',
+  CONFLICTING_EVIDENCE: 'Conflicting document indicators.',
+  CLOSE_PREDICTIONS: 'The leading model predictions are too close.',
+  INSUFFICIENT_EVIDENCE: 'Insufficient classification confidence.',
+  UNAVAILABLE: 'Document identification is temporarily unavailable.',
+  REFRESH_REQUIRED: 'Re-identify this document to update the result.',
+  ML_AND_STRUCTURE: 'Model prediction and document structure agree.',
+  CERTIFICATE_STRUCTURE: 'Strong certificate structure detected.',
+  ML: 'High model confidence.',
+}
+const article = (kind) => (/^[aeiou]/i.test(kind) ? 'an ' : 'a ') + label(kind)
 function Identification({ v }) {
   const detected = v.final_detected_type
-  const unrestricted = v.expected_type === 'ANY_TYPE'
-  const skipped = !v.expected_type || unrestricted
-  const unavailable = v.decision_source === 'UNAVAILABLE'
+  const required = v.expected_type && v.expected_type !== 'ANY_TYPE'
   return (
     <>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-        {skipped ? (
-          <>
-            <dt>Document type restriction</dt>
-            <dd>{unrestricted ? 'None' : 'Not configured'}</dd>
-          </>
-        ) : (
-          <>
-            <dt>Expected document</dt>
-            <dd>{title(v.expected_type)}</dd>
-          </>
-        )}
+        <dt>Expected document</dt>
+        <dd>{required ? title(v.expected_type) : 'Any document'}</dd>
         <dt>Detected document</dt>
-        <dd>
-          {detected
-            ? title(detected)
-            : unavailable
-              ? 'Unavailable'
-              : v.policy_version
-                ? 'Uncertain'
-                : 'Not evaluated'}
-        </dd>
-        {!skipped && (
-          <>
-            <dt>Document match</dt>
-            <dd>
-              <span
-                className={
-                  'inline-flex rounded px-2 py-0.5 font-medium ' +
-                  (colors[v.match_status] || 'bg-slate-100 text-slate-700')
-                }
-              >
-                {matches[v.match_status]}
-              </span>
-            </dd>
-          </>
-        )}
+        <dd>{detected ? title(detected) : v.decision_source === 'UNAVAILABLE'
+          ? 'Unavailable' : v.policy_version ? 'Uncertain' : 'Not evaluated'}</dd>
+        <dt>Document match</dt>
+        <dd>{required ? (
+          <span className={'inline-flex rounded px-2 py-0.5 font-medium ' +
+            (colors[v.match_status] || 'bg-slate-100 text-slate-700')}>
+            {matches[v.match_status]}
+          </span>
+        ) : 'Not required'}</dd>
       </dl>
-      {v.match_status === 'MISMATCH' && (
-        <p>
-          This document appears to be a {label(detected)}. Check the selected
-          file against the requested type.
-        </p>
+      {v.after_approval && <small>Identification updated after approval. The original review is unchanged.</small>}
+      {required && detected && v.match_status === 'MISMATCH' && (
+        <p>The uploaded document appears to be {article(detected)}. Please upload {article(v.expected_type)}.</p>
       )}
-      {v.match_status === 'UNCERTAIN' && (
-        <p>Automatic document identification is uncertain.</p>
-      )}
-      {unavailable && !skipped && (
-        <p>Document identification is temporarily unavailable.</p>
-      )}
+      {!detected && v.decision_source && <p>{reasons[v.decision_source] || 'Document identification is uncertain.'}</p>}
     </>
   )
 }
@@ -124,6 +110,9 @@ function Evidence({ v }) {
   const groups = v.structural_evidence || []
   return (
     <div className="space-y-1">
+      {v.diagnostics && (
+        <p>OCR / {title(v.diagnostics.ocr_status || v.ocr || (v.diagnostics.ocr ? 'performed' : 'not required'))} / {v.diagnostics.words} extracted words</p>
+      )}
       {groups.length > 0 && (
         <ul className="list-disc pl-5">
           {groups.map((key) => (
@@ -138,14 +127,12 @@ function Evidence({ v }) {
       {v.decision_source && (
         <p>
           Decision basis /{' '}
-          {v.decision_source === 'ML_AND_STRUCTURE'
-            ? 'Model and document structure'
-            : title(v.decision_source)}
+          {reasons[v.decision_source] || title(v.decision_source)}
         </p>
       )}
       {v.confidence != null && (
         <p>
-          Model prediction / {title(v.ml_predicted_type || v.predicted_type)} (
+          Original ML prediction / {title(v.ml_predicted_type || v.predicted_type)} (
           {percent(v.ml_confidence ?? v.confidence)})
         </p>
       )}
@@ -185,12 +172,6 @@ export function Validation({ value: v, security, decision }) {
           )}
         </dd>
       </dl>
-      {passed && v?.ocr === 'OCR_LOW_QUALITY' && (
-        <p>
-          We could not clearly read the text in this image. Upload a clearer
-          image or PDF.
-        </p>
-      )}
       {!passed && v && <p role="status">{v.action}</p>}
       {v?.duplicate && (
         <p>
@@ -201,15 +182,9 @@ export function Validation({ value: v, security, decision }) {
             : 'This replacement is unchanged.'}
         </p>
       )}
-      {v?.confidence != null && (
+      {v?.decision_source && (
         <details>
-          <summary>
-            {v.final_detected_type && v.evidence_strength === 'STRONG'
-              ? 'Why was this identified as a ' +
-                label(v.final_detected_type) +
-                '?'
-              : 'Identification details'}
-          </summary>
+          <summary>Identification details</summary>
           <Evidence v={v} />
           {v.top_predictions?.map((x) => (
             <p key={x.type}>
@@ -225,10 +200,10 @@ export function Validation({ value: v, security, decision }) {
 
 export function SecurityReport({ file, report: r = file.report }) {
   const [copy, setCopy] = useState('')
-  if (!r) return <p>Sentinel 2.0 checks have not run for this version.</p>
+  if (!r) return <p>Sentinel checks have not run for this version.</p>
   const c = r.classification,
-    s = r.sentinel,
-    p = r.privacy
+    s = r.sentinel
+  const scores = s.chunks?.filter((x) => Number.isFinite(x.suspicious_probability)) || []
   const checks = [
     ['Format', r.validation, r.validation === 'INVALID' ? r.error : r.mime],
     [
@@ -260,31 +235,30 @@ export function SecurityReport({ file, report: r = file.report }) {
     ],
     ['Prompt injection', s.scan_status, s.screening_summary],
     ['Document type', c.match_status, 'Advisory content prediction'],
-    [
-      'Privacy',
-      p.status,
-      p.total_findings == null
-        ? 'Verification required'
-        : p.total_findings + ' potential identifiers',
-    ],
-    ['Duplicates', r.duplicate, 'Compared original file bytes'],
+    ['Duplicates', r.duplicate, r.duplicate === 'NONE' ? 'No duplicate reported' : 'Identical file fingerprint found. Check that this is intentional.'],
   ]
   return (
     <section
       className="panel stack min-w-0 text-sm"
       aria-label="Sentinel security report"
     >
-      <div className="spread">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h2>Sentinel security report</h2>
-        <Status value={r.final_decision} />
+        <Status value={r.security_status} />
       </div>
       <div className="break-words">
         <strong>{file.filename || file.name}</strong> / {file.id} / v
         {file.version}
         <p>
-          {label(r.purpose)} / {file.type || r.mime} /{' '}
+          {file.type || r.mime} /{' '}
           {(file.size / 1024).toFixed(1)} KB
         </p>
+        {file.requested_visibility && (
+          <p>Requested visibility / {label(file.requested_visibility)}</p>
+        )}
+        {file.visibility && (
+          <p>Current access / {label(file.visibility)} &middot; Publication / {label(file.publication_status)}</p>
+        )}
         <small>
           Uploaded {when(file.created)} / Processed in {r.duration_ms} ms
         </small>
@@ -305,11 +279,13 @@ export function SecurityReport({ file, report: r = file.report }) {
       <div className="space-y-2">
         <h3 className="font-semibold">Document classification</h3>
         <Identification v={c} />
-        <Evidence v={c} />
+        <details>
+          <summary>Identification details</summary>
+          <Evidence v={{...c, ocr:r.ocr}} />
         {c.diagnostics && (
           <small>
             {c.diagnostics.pages} pages / {c.diagnostics.characters} characters
-            / {c.diagnostics.words} words / Vocabulary coverage{' '}
+            / Vocabulary coverage{' '}
             {percent(c.diagnostics.vocabulary_coverage)}
           </small>
         )}
@@ -330,34 +306,33 @@ export function SecurityReport({ file, report: r = file.report }) {
         <small>
           Confidence estimates the category. Authenticity remains unverified.
         </small>
+        </details>
       </div>
       <div>
-        <h3 className="font-semibold">Sentinel / {s.model_version}</h3>
-        <p>
-          Suspicious probability {percent(s.suspicious_probability)} / Risk{' '}
-          {s.suspicious_probability == null ? 'unknown' : s.risk_level}
-        </p>
-        {s.chunks.map((x) => (
-          <p key={x.chunk_index}>
-            Page {x.page} / Chunk {x.chunk_index} /{' '}
-            {percent(x.suspicious_probability)}
-          </p>
-        ))}
-      </div>
-      <div>
-        <h3 className="font-semibold">Privacy findings</h3>
-        {p.categories?.map((x) => (
-          <p className="capitalize" key={x.type}>
-            {label(x.type)} / {x.count}
-          </p>
-        ))}
-        {p.pii_detected && (
-          <p>
-            {p.status === 'SENSITIVE'
-              ? 'Redact financial and government identifiers before publication.'
-              : 'Review personal details before sharing.'}{' '}
-            Pattern matches may be inaccurate.
-          </p>
+        <h3 className="font-semibold">
+          {s.model_version === 'sentinel_distilbert_v3_1'
+            ? 'Sentinel V3.1 / DistilBERT'
+            : 'Sentinel / ' + (s.model_version || 'Unknown version')}
+        </h3>
+        <p>{title(s.result || s.scan_status)}</p>
+        {r.review === 'clear' && <p>Cleared by a security reviewer</p>}
+        {s.chunk_count != null && (
+          <p>{s.chunk_count} chunks scanned / {s.flagged_count} flagged / {s.duration_ms} ms</p>
+        )}
+        <p className="tabular-nums">Highest injection score / {s.suspicious_probability ?? 'Unavailable'}</p>
+        {s.review_threshold != null && <p className="tabular-nums">Review threshold / {s.review_threshold}</p>}
+        <small>The score is an estimate. It does not prove malicious intent or document authenticity.</small>
+        {scores.length > 0 && (
+          <details>
+            <summary>Chunk scores</summary>
+            <div className="max-h-52 overflow-auto tabular-nums">
+              {scores.map((x) => (
+                <p key={x.chunk_index}>
+                  Page {x.page} / Chunk {x.chunk_index + 1} / {x.suspicious_probability}
+                </p>
+              ))}
+            </div>
+          </details>
         )}
       </div>
       <div>
@@ -389,14 +364,26 @@ export function SecurityReport({ file, report: r = file.report }) {
       </div>
       <div className="bg-soft p-3 rounded">
         <strong>Recommended action</strong>
-        <p>{r.action}</p>
+        <p>{r.security_status === 'SAFE'
+          ? 'Security checks passed.'
+          : r.security_status === 'BLOCKED'
+            ? 'Document blocked.'
+            : r.security_status === 'PROCESSING'
+              ? 'Screening in progress.'
+              : r.action}</p>
+        {r.security_status === 'BLOCKED' && <p>{r.action}</p>}
         {r.warnings.map((w) => (
           <p key={w} className="capitalize">
             {label(w)}
           </p>
         ))}
-        {r.privacy_confirmed && <p>Privacy review confirmed</p>}
       </div>
+      {r.history?.map((entry, i) => (
+        <details key={i}>
+          <summary>Previous scan / {when(entry.screened_at || entry.started)} / {entry.sentinel.model_version}</summary>
+          <SecurityReport file={{...file, scanned: entry.screened_at || entry.started}} report={entry} />
+        </details>
+      ))}
     </section>
   )
 }
@@ -415,39 +402,25 @@ export function DocumentReport({
     return <p role="status">{state.error || 'Loading report...'}</p>
   const query = '?version=' + state.data.version_id
   const r = state.data.report
-  const retry = (confirmPrivacy) =>
+  const retry = () =>
     save(
-      () =>
-        api.post(
-          path +
-            '/rescan' +
-            query +
-            (confirmPrivacy ? '&confirm_privacy=true' : ''),
-          null,
-          { timeout: 300000 },
-        ),
-      confirmPrivacy
-        ? 'Confirm these personal details are authorized for publication? Eligible public drafts will be published.'
-        : 'Run security checks again? Eligible public drafts may be published.',
+      () => api.post(path + '/rescan' + query, null, { timeout: 300000 }),
+      'Run security checks again? Drafts will stay unpublished.',
     )
   return (
     <div className="stack">
       <SecurityReport file={state.data} />
       {editable && (
         <div className="actions">
-          <button disabled={busy} className="btn" onClick={() => retry(false)}>
+          <button disabled={busy} className="btn" onClick={retry}>
             Rescan version
           </button>
-          {manager &&
-            r?.privacy.status === 'REVIEW' &&
-            !r.privacy_confirmed && (
-              <button
-                className="btn"
-                disabled={busy}
-                onClick={() => retry(true)}
-              >
-                Confirm privacy review
-              </button>
+          {manager && r?.final_decision === 'MANUAL_SECURITY_REVIEW' &&
+            r.sentinel.model_version === 'sentinel_distilbert_v3_1' && (
+              <button className="btn" disabled={busy} onClick={() => save(
+                () => api.post(path + '/rescan' + query + '&clear_review=' + encodeURIComponent(r.started), null, { timeout: 300000 }),
+                'Clear this prompt injection flag after review? All checks will run again. Drafts stay unpublished.',
+              )}>Clear after security review</button>
             )}
         </div>
       )}
@@ -512,7 +485,7 @@ export function SecurityOverview({ org }) {
   async function retry() {
     if (
       busy ||
-      !confirm('Rescan this version? Eligible public drafts may be published.')
+      !confirm('Rescan this version? Drafts will stay unpublished.')
     )
       return
     wait(true)
@@ -585,7 +558,6 @@ export function SecurityOverview({ org }) {
             'PROCESSING_PENDING',
             'RESTRICTED_SECURITY_REVIEW',
             'MANUAL_SECURITY_REVIEW',
-            'PRIVACY_REVIEW',
             'BUSINESS_REVIEW',
             'CLASSIFICATION_REVIEW',
             'DUPLICATE_WARNING',
@@ -635,7 +607,6 @@ export function SecurityOverview({ org }) {
                     'Type',
                     'Decision',
                     'Match',
-                    'Privacy',
                     'Scanned',
                     'Actions',
                   ].map((h) => (
@@ -662,7 +633,6 @@ export function SecurityOverview({ org }) {
                       <Status value={x.decision} />
                     </td>
                     <td>{label(x.match)}</td>
-                    <td>{label(x.privacy)}</td>
                     <td>{when(x.at)}</td>
                     <td>
                       <button
