@@ -1,6 +1,6 @@
 import io
-import re
 import logging
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,7 +8,7 @@ from pathlib import Path
 import docx
 import numpy as np
 import pymupdf
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from rapidocr_onnxruntime import RapidOCR
 
 from app.core.config import settings
@@ -50,16 +50,56 @@ def _get_ocr_engine() -> RapidOCR:
     return _ocr_engine
 
 
-def _run_ocr_on_image_bytes(image_bytes: bytes) -> str:
+def _run_ocr_on_image_bytes(image_bytes, scores):
     with Image.open(io.BytesIO(image_bytes)) as img:
-        rgb = img.convert("RGB")
-        arr = np.array(rgb)
+        if img.width * img.height > 24_000_000 or max(img.size) > 16000:
+            raise ValueError("OCR pixel limit")
+        image = ImageOps.exif_transpose(img)
+        if "A" in image.getbands() or "transparency" in image.info:
+            rgba = image.convert("RGBA")
+            image = Image.new("RGB", rgba.size, "white")
+            image.paste(rgba, mask=rgba.getchannel("A"))
+        else:
+            image = image.convert("RGB")
+    scale = min(2, 2400 / max(image.size))
+    if scale < 1 or max(image.size) < 1100:
+        image = image.resize(
+            tuple(max(1, round(x * scale)) for x in image.size),
+            Image.Resampling.LANCZOS,
+        )
     engine = _get_ocr_engine()
-    result, _ = engine(arr)
-    if not result:
-        return ""
-    lines = [entry[1] for entry in result if len(entry) >= 2 and entry[1]]
-    return "\n".join(lines).strip()
+
+    def recognize(source):
+        # RapidOCR expects BGR arrays and applies its line orientation classifier.
+        result, _ = engine(np.asarray(source)[:, :, ::-1].copy())
+        lines = [x for x in (result or []) if len(x) >= 2 and x[1]]
+        return "\n".join(x[1] for x in lines).strip(), [
+            float(x[2]) for x in lines if len(x) > 2
+        ]
+
+    text, confidence = recognize(image)
+    if len(text.split()) < 6 or (confidence and min(confidence) < 0.65):
+        extra, alternate = recognize(
+            ImageOps.autocontrast(image.convert("L")).convert("RGB")
+        )
+        # Retain the original reading for mandatory screening.
+        if extra and not text:
+            text, confidence = extra, alternate
+        elif extra and len(extra.split()) > len(text.split()):
+            known = set(text.casefold().splitlines())
+            text = "\n".join(
+                [
+                    text,
+                    *(
+                        line
+                        for line in extra.splitlines()
+                        if line.casefold() not in known
+                    ),
+                ]
+            )
+            confidence.extend(alternate)
+    scores.extend(confidence)
+    return text
 
 
 @dataclass
@@ -69,13 +109,51 @@ class ExtractionResult:
     pages: list[dict]  # [{"page": int, "text": str}]
     error_detail: str | None = None
     ocr: bool = False
+    scores: list[float] | None = None
+    processed: int | None = None
+
+    def metadata(self):
+        text = " ".join(p["text"] for p in self.pages)
+        confidence = sum(self.scores) / len(self.scores) if self.scores else None
+        failed = self.extraction_status == "failed"
+        poor = (
+            len(text) < 25
+            or len(text.split()) < 4
+            or (confidence is not None and confidence < 0.65)
+        )
+        quality = "FAILED" if failed else "LOW_QUALITY" if poor else "COMPLETED"
+        return {
+            "ocr": "OCR_" + quality if self.ocr else "OCR_NOT_REQUIRED",
+            "ocr_performed": self.ocr,
+            "ocr_confidence": confidence,
+            "extraction_quality": quality,
+            "characters": len(text),
+            "words": len(text.split()),
+            "pages_processed": self.processed
+            if self.processed is not None
+            else self.page_count,
+        }
 
 
 def sanitize_filename(filename: str | None) -> str:
     if not filename:
         return "document"
-    cleaned = re.sub(r'[\x00-\x1f"<>:/\\|?*]', "_", Path(filename.replace("\\", "/")).name).strip(" .")
+    cleaned = re.sub(
+        r'[\x00-\x1f"<>:/\\|?*]', "_", Path(filename.replace("\\", "/")).name
+    ).strip(" .")
     return cleaned or "document"
+
+
+def canonical_mime(content_type):
+    value = (content_type or "").split(";", 1)[0].strip().lower()
+    return {
+        "image/jpg": "image/jpeg",
+        "image/pjpeg": "image/jpeg",
+        "image/x-png": "image/png",
+        "image/x-ms-bmp": "image/bmp",
+        "application/x-pdf": "application/pdf",
+        "image/x-tiff": "image/tiff",
+    }.get(value, value)
 
 
 def is_supported_file(filename: str, content_type: str | None) -> bool:
@@ -83,7 +161,7 @@ def is_supported_file(filename: str, content_type: str | None) -> bool:
     if ext not in ALLOWED_EXTENSIONS:
         return False
     if content_type:
-        ct = content_type.split(";", 1)[0].strip().lower()
+        ct = canonical_mime(content_type)
         if ct and ct not in ALLOWED_MIME_TYPES:
             return False
     return True
@@ -114,7 +192,7 @@ def extract_text_from_file(file_path: Path) -> ExtractionResult:
 def _extract_pdf(file_path: Path) -> ExtractionResult:
     try:
         doc = pymupdf.open(str(file_path))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - contain native parser and OCR errors
         logger.warning("Failed to open PDF file: %s", type(exc).__name__)
         return ExtractionResult(
             extraction_status="failed",
@@ -152,27 +230,38 @@ def _extract_pdf(file_path: Path) -> ExtractionResult:
             )
 
         pages: list[dict] = []
-        used_ocr=False
+        used_ocr = False
+        scores = []
         for idx, page in enumerate(doc, start=1):
             text = (page.get_text("text") or "").strip()
-            if len(text) < 25 or text.count("\ufffd") > len(text)*0.05:
+            if len(text) < 25 or text.count("\ufffd") > len(text) * 0.05:
                 try:
-                    if page.rect.width * page.rect.height * (200 / 72) ** 2 > 24_000_000:
+                    longest = max(page.rect.width, page.rect.height)
+                    dpi = min(200, int(4800 * 72 / longest))
+                    if dpi < 1:
                         raise ValueError("Page exceeds OCR pixel budget")
-                    used_ocr=True
-                    pix = page.get_pixmap(dpi=200)
-                    ocr_text = _run_ocr_on_image_bytes(pix.tobytes("png"))
+                    used_ocr = True
+                    pix = page.get_pixmap(dpi=dpi)
+                    ocr_text = _run_ocr_on_image_bytes(pix.tobytes("png"), scores)
                     if ocr_text and text.casefold() not in ocr_text.casefold():
-                        text = (text+"\n"+ocr_text).strip()
+                        text = (text + "\n" + ocr_text).strip()
                     elif ocr_text:
                         text = ocr_text
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - contain native parser and OCR errors
                     logger.warning(
                         "OCR fallback failed on PDF page %d: %s",
                         idx,
                         type(exc).__name__,
                     )
-                    return ExtractionResult("failed", total_pages, [], "Could not read a scanned page.")
+                    return ExtractionResult(
+                        "failed",
+                        total_pages,
+                        [],
+                        "Could not read a scanned page. Upload a clearer PDF.",
+                        True,
+                        scores,
+                        processed=idx - 1,
+                    )
             if text:
                 pages.append({"page": idx, "text": text})
 
@@ -182,14 +271,18 @@ def _extract_pdf(file_path: Path) -> ExtractionResult:
                 page_count=total_pages,
                 pages=[],
                 error_detail="No readable text found in PDF.",
+                ocr=used_ocr,
+                scores=scores,
             )
 
         return ExtractionResult(
             extraction_status="completed",
             page_count=total_pages,
-            pages=pages, ocr=used_ocr,
+            pages=pages,
+            ocr=used_ocr,
+            scores=scores,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - contain native parser and OCR errors
         logger.warning("PDF extraction error: %s", type(exc).__name__)
         return ExtractionResult(
             extraction_status="failed",
@@ -204,7 +297,7 @@ def _extract_pdf(file_path: Path) -> ExtractionResult:
 def _extract_docx(file_path: Path) -> ExtractionResult:
     try:
         document = docx.Document(str(file_path))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - contain native parser and OCR errors
         logger.warning("Failed to open DOCX file: %s", type(exc).__name__)
         return ExtractionResult(
             extraction_status="failed",
@@ -220,7 +313,7 @@ def _extract_docx(file_path: Path) -> ExtractionResult:
                 parts.append(block.text.strip())
         else:
             for row in block.rows:
-                cells=[cell.text.strip() for cell in row.cells if cell.text.strip()]
+                cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
                 if cells:
                     parts.append(" | ".join(cells))
 
@@ -245,22 +338,25 @@ def _extract_image(file_path: Path) -> ExtractionResult:
         raw_bytes = file_path.read_bytes()
         with Image.open(io.BytesIO(raw_bytes)) as img:
             img.verify()
-        text = _run_ocr_on_image_bytes(raw_bytes)
     except (UnidentifiedImageError, OSError, ValueError) as exc:
-        logger.warning("Image validation/OCR failed: %s", type(exc).__name__)
+        logger.warning("Image validation failed: %s", type(exc).__name__)
         return ExtractionResult(
             extraction_status="failed",
             page_count=0,
             pages=[],
             error_detail="Corrupted or unreadable image file.",
         )
-    except Exception as exc:
+    try:
+        scores = []
+        text = _run_ocr_on_image_bytes(raw_bytes, scores)
+    except Exception as exc:  # noqa: BLE001 - contain native parser and OCR errors
         logger.warning("Unexpected OCR failure: %s", type(exc).__name__)
         return ExtractionResult(
             extraction_status="failed",
             page_count=0,
             pages=[],
-            error_detail="Image OCR extraction failed.",
+            error_detail="Image OCR extraction failed. Retry or upload a PDF.",
+            ocr=True,
         )
 
     if not text:
@@ -268,13 +364,16 @@ def _extract_image(file_path: Path) -> ExtractionResult:
             extraction_status="empty",
             page_count=1,
             pages=[],
-            error_detail="No readable text detected in image.",
+            error_detail="We could not clearly read the text in this image. Upload a clearer image or PDF.",
+            ocr=True,
         )
 
     return ExtractionResult(
         extraction_status="completed",
         page_count=1,
         pages=[{"page": 1, "text": text}],
+        ocr=True,
+        scores=scores,
     )
 
 
