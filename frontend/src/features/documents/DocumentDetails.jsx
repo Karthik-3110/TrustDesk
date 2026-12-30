@@ -121,17 +121,14 @@ export function DocumentDetails({
                 {new Date(doc.created_at).toLocaleString()} · Updated{' '}
                 {new Date(doc.updated_at).toLocaleString()}
               </p>
-              <p>
-                {external
-                  ? 'Private submission · ' + doc.review_status
-                  : doc.intended_visibility === 'public' &&
-                      doc.scan_status === 'safe' &&
-                      doc.publication_status !== 'published'
-                    ? 'Public upload — Publication blocked'
-                    : doc.visibility.replaceAll('_', ' ') +
-                      ' · ' +
-                      doc.publication_status}
-              </p>
+              {external ? (
+                <p>Private submission / {doc.review_status}</p>
+              ) : (
+                <>
+                  <p>Requested visibility / {doc.intended_visibility}</p>
+                  <p>Current access / {doc.visibility.replaceAll('_', ' ')} &middot; Publication / {doc.publication_status.replaceAll('_', ' ')}</p>
+                </>
+              )}
               {doc.intended_visibility === 'public' &&
                 doc.scan_status === 'safe' &&
                 doc.publication_status !== 'published' &&
