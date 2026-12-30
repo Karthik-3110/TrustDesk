@@ -1,13 +1,15 @@
 import os
+from collections.abc import Iterator
+from typing import Annotated
+
+from fastapi import Depends
 from sqlalchemy import create_engine
 from sqlalchemy.engine import URL
-from sqlalchemy.orm import sessionmaker
-
-from app.db.base import Base as Base  # Re-exported for Alembic
-
+from sqlalchemy.orm import Session, sessionmaker
 
 # Configuration loads the shared environment once, with process variables first.
 from app.core.config import settings
+from app.db.base import Base
 
 # Database configuration
 DB_NAME = os.getenv("POSTGRES_DB")
@@ -53,7 +55,7 @@ SessionLocal = sessionmaker(
 
 
 # FastAPI database dependency
-def get_db():
+def get_db() -> Iterator[Session]:
 
     db = SessionLocal()
 
@@ -64,3 +66,7 @@ def get_db():
         raise
     finally:
         db.close()
+
+
+DB = Annotated[Session, Depends(get_db)]
+__all__ = ["DATABASE_URL", "DB", "Base", "SessionLocal", "engine", "get_db"]

@@ -78,9 +78,9 @@ async def database_error(request: Request, exc: SQLAlchemyError):
     if settings.app_env == "development":
         table, column = _schema_fields(getattr(original, "diag", None), state)
         sql = getattr(exc, "statement", None) or ""
-        verb = re.match(r"\s*(SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER)\b", sql, re.I)
+        verb = re.match(r"\s*(SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER)\b", sql, re.IGNORECASE)
         operation = verb[1].upper() if verb else "transaction"
-        if re.match(r"\s*SELECT\s+count\(", sql, re.I):
+        if re.match(r"\s*SELECT\s+count\(", sql, re.IGNORECASE):
             operation = "SELECT count"
         context = (
             f" driver={type(original).__name__} SQLSTATE={state or '-'}"

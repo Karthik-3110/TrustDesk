@@ -5,5 +5,3 @@ class Base(DeclarativeBase):
     """
     Common base class for all TrustDesk database models.
     """
-
-    pass
