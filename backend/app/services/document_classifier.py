@@ -9,7 +9,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
 from app.core.config import PROJECT_ROOT, settings
-from app.services.document_evidence import analyze, supported
+from app.services.document_evidence import analyze, recover_spacing, supported
 
 Category = Literal[
     "RESUME",
@@ -22,7 +22,8 @@ Category = Literal[
     "OTHER",
 ]
 ExpectedType = Category | Literal["ANY_TYPE"]
-POLICY_VERSION = "hybrid-v2"
+POLICY_VERSION = "hybrid-v3"
+CERTIFICATE_POLICY = {"high": 0.60, "moderate": 0.35, "margin": 0.15}
 VERSION = "document-classifier-v1"
 logger = logging.getLogger(__name__)
 
@@ -62,8 +63,15 @@ class Classifier:
 
     def classify(self, text, expected=None, *, pages=1, ocr=False, quality=None):
         """Identify content first. Requirement information enters only in match()."""
-        result = self.identify(text, pages, ocr)
-        if ocr and quality == "LOW_QUALITY" and result["ml_predicted_type"]:
+        result = self.identify(recover_spacing(text) if ocr else text, pages, ocr)
+        result["diagnostics"]["ocr_status"] = (
+            "OCR_NOT_REQUIRED"
+            if not ocr
+            else "OCR_LOW_QUALITY"
+            if quality == "LOW_QUALITY"
+            else "OCR_COMPLETED"
+        )
+        if ocr and quality == "LOW_QUALITY" and text.strip():
             result.update(final_detected_type=None, decision_source="LOW_QUALITY_OCR")
         return match(result, expected)
 
@@ -73,7 +81,7 @@ class Classifier:
         diagnostics = {
             "pages": pages,
             "characters": len(text),
-            "words": len(tokens),
+            "words": len(normalized.split()),
             "ocr": ocr,
             "vocabulary_coverage": None,
         }
@@ -102,19 +110,20 @@ class Classifier:
             vocab = self.model[0].vocabulary_
             known = [t for t in tokens if t in vocab]
             diagnostics["vocabulary_coverage"] = len(known) / max(len(tokens), 1)
-            if (
-                len(set(known)) < 4
-                or len(normalized) < 25
-                or normalized.count("\ufffd") > len(normalized) * 0.05
-            ):
-                result["decision_source"] = "INSUFFICIENT_TEXT"
-                return result
             groups, sections = analyze(text)
-            result["section_names"] = sections
+            result.update(evidence_groups=groups, section_names=sections)
             diagnostics["sections"] = sections
             strong = supported(
                 groups, settings.classification_groups, settings.category_groups
             )
+            if (
+                (len(set(known)) < 4 and not strong)
+                or len(set(tokens)) < 3
+                or len(normalized) < 12
+                or normalized.count("\ufffd") > len(normalized) * 0.05
+            ):
+                result["decision_source"] = "INSUFFICIENT_TEXT"
+                return result
             probabilities = {
                 self.labels[str(k)]: float(v)
                 for k, v in zip(
@@ -145,26 +154,79 @@ class Classifier:
                 if label in groups
                 else "NONE",
             )
-            if any(kind != label for kind in strong):
-                source = "CONFLICTING_EVIDENCE"
-            elif margin < settings.classification_margin:
-                source = "CLOSE_PREDICTIONS"
-            elif label in strong or (
-                score >= settings.document_classifier_confidence_threshold
-                and (label != "OTHER" or not groups)
-            ):
-                result["final_detected_type"] = label
-                source = "ML_AND_STRUCTURE" if label in strong else "ML"
-            else:
-                source = "INSUFFICIENT_EVIDENCE"
-            result["decision_source"] = source
+            detected, source = classify_evidence(
+                label, score, margin, groups, strong, top[1]["type"]
+            )
+            result.update(final_detected_type=detected, decision_source=source)
+            if detected and detected != label:
+                result.update(
+                    structural_evidence=groups[detected], evidence_strength="STRONG"
+                )
+            elif not detected:
+                result["structural_evidence"] = sorted(
+                    {key for values in groups.values() for key in values}
+                )
         except Exception as exc:  # noqa: BLE001 - avoid exposing input
             logger.warning("Classification failed (%s)", type(exc).__name__)
         return result
 
 
+def classify_evidence(label, score, margin, groups, strong, runner_up):
+    """Resolve independent category evidence before consulting the request."""
+    cert = set(groups.get("CERTIFICATE", ()))
+    competing = set(strong) - {"CERTIFICATE"}
+    distinctive = {"TITLE", "AWARD"} <= cert and bool(
+        cert & {"RECIPIENT", "ISSUER", "ACHIEVEMENT", "CREDENTIAL"}
+    )
+    # A resume may list a course title. A full competing document is ambiguous.
+    if competing and (label not in competing or len(competing) > 1 or distinctive):
+        return None, "CONFLICTING_EVIDENCE"
+    if "CERTIFICATE" in strong and not competing:
+        if (
+            label == "CERTIFICATE"
+            and score >= CERTIFICATE_POLICY["moderate"]
+            and margin >= CERTIFICATE_POLICY["margin"]
+        ):
+            return label, "ML_AND_STRUCTURE"
+        if distinctive and (
+            label == "CERTIFICATE"
+            or (label == "OTHER" and score < 0.60)
+            or score < 0.35
+        ):
+            return "CERTIFICATE", "CERTIFICATE_STRUCTURE"
+        if label != "CERTIFICATE":
+            return None, "CONFLICTING_EVIDENCE"
+    if label == "CERTIFICATE":
+        if (
+            score >= CERTIFICATE_POLICY["high"]
+            and cert & {"AWARD", "TITLE", "CREDENTIAL"}
+            and not competing
+        ):
+            return label, "ML"
+        return None, "INSUFFICIENT_EVIDENCE"
+    if margin < settings.classification_margin:
+        # Several corroborating sections can distinguish a structured document
+        # from the model's broad catch-all category, even on a short page.
+        if (
+            runner_up == "OTHER"
+            and label in strong
+            and len(groups[label]) >= 5
+            and margin >= 0.06
+        ):
+            return label, "ML_AND_STRUCTURE"
+        return None, "CLOSE_PREDICTIONS"
+    if label in strong:
+        return label, "ML_AND_STRUCTURE"
+    if score >= settings.document_classifier_confidence_threshold and (
+        label != "OTHER" or not groups
+    ):
+        return label, "ML"
+    return None, "INSUFFICIENT_EVIDENCE"
+
+
 def policy_settings():
     return {
+        "certificate": CERTIFICATE_POLICY,
         "confidence": settings.document_classifier_confidence_threshold,
         "margin": settings.classification_margin,
         "groups": settings.classification_groups,
