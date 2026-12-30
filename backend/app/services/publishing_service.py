@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -8,12 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.core.tenant import OrganizationAccess
 from app.db.models import Document, DocumentCategory, DocumentVersion, Tenant
-from app.services.organization_service import slugify
 from app.services.audit_service import record_audit_event
+from app.services.organization_service import slugify
 from app.services.storage_service import delete_storage_file, resolve_storage_path
-
-
-from urllib.parse import urlparse
 
 
 def normalize_website_url(raw: str | None) -> str | None:
@@ -98,7 +96,7 @@ def portal_open(tenant):
 
 
 def activate_version(db, doc, version, actor, publish):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     from app.services.risk_engine import for_publication
 
     if publish and not for_publication(version.security_report):
@@ -400,7 +398,7 @@ def publish_document(
 
 def mark_document_internal(db: Session, *, access: OrganizationAccess, document_id: str) -> Document:
     doc = _get_doc_or_404(db, tenant_id=access.tenant.id, document_id=document_id)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     doc.publication_status = "internal"
     doc.intended_visibility = "internal"
     doc.visibility = "internal"
@@ -428,7 +426,7 @@ def mark_document_internal(db: Session, *, access: OrganizationAccess, document_
 
 def unpublish_document(db: Session, *, access: OrganizationAccess, document_id: str) -> Document:
     doc = _get_doc_or_404(db, tenant_id=access.tenant.id, document_id=document_id)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     doc.publication_status = "unpublished"
     doc.intended_visibility = "internal"
     doc.visibility = "internal"
@@ -499,7 +497,7 @@ def update_document_metadata(
                 detail="Access mode must be 'anonymous' or 'authenticated'.",
             )
         doc.visibility = "public_anonymous" if access_mode == "anonymous" else "public_authenticated"
-    doc.updated_at = datetime.now(timezone.utc)
+    doc.updated_at = datetime.now(UTC)
 
     record_audit_event(
         db,

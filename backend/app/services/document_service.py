@@ -153,7 +153,7 @@ def _process(
         if public:
             require_visitor_login = target.visibility == "public_authenticated"
             allow_public_download = target.allow_public_download
-    name, ext, data = validate_upload(upload)
+    name, ext, data, detected_mime = validate_upload(upload)
     checksum = compute_sha256(data)
     if request_id:
         prior = (
@@ -188,7 +188,7 @@ def _process(
         "requested_download": allow_public_download,
         "requested_login": require_visitor_login,
     }
-    result, chunks = screen(data, ext, (user_id, request_id), report)
+    result, chunks = screen(data, ext, (user_id, request_id), report, detected_mime=detected_mime, checksum=checksum)
     tenant = (
         db.query(Tenant).filter_by(id=tenant_id, status="active").with_for_update(read=True).first()
     )

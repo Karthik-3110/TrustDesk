@@ -1,11 +1,9 @@
 """A bounded synchronous worker. Every version runs the mandatory checks."""
 
 import logging
-import tempfile
 import threading
 import time
 from datetime import UTC, datetime
-from pathlib import Path
 
 from fastapi import HTTPException
 
@@ -14,7 +12,7 @@ from app.services import malware
 from app.services.document_classifier import classifier
 from app.services.extraction_service import (
     chunk_extracted_pages,
-    extract_text_from_file,
+    extract_text,
 )
 from app.services.file_validation import (
     MIME,
@@ -25,7 +23,7 @@ from app.services.file_validation import (
 from app.services.risk_engine import decide
 from app.services.sentinel_service import VERSION as SENTINEL_VERSION
 from app.services.sentinel_service import sentinel_service
-from app.services.storage_service import compute_sha256
+from app.services.storage_service import compute_sha256, read_original
 
 __all__ = ["MIME", "rescreen", "screen", "stage_for", "validate_upload"]
 
@@ -42,7 +40,16 @@ def stage_for(user_id, request_id):
     return _stages.get((user_id, request_id))
 
 
-def screen(data, ext, key, report, *, existing=False):
+def screen(
+    data,
+    ext,
+    key,
+    report,
+    *,
+    existing=False,
+    checksum: str | None = None,
+    detected_mime: str | None = None,
+):
     start = time.monotonic()
     diagnostics = {}
     result = {
@@ -65,7 +72,7 @@ def screen(data, ext, key, report, *, existing=False):
         ocr="NOT_RUN",
         extraction="NOT_RUN",
         duplicate="NONE",
-        sha256=compute_sha256(data),
+        sha256=checksum or compute_sha256(data),
         started=datetime.now(UTC).isoformat(),
         extraction_version="extract-3",
     )
@@ -73,21 +80,16 @@ def screen(data, ext, key, report, *, existing=False):
     try:
         with _workers:
             _stages[key] = "Validating file"
-            report["mime"] = detect(data, ext)
+            report["mime"] = detected_mime or detect(data, ext)
             _stages[key] = "Scanning for malware"
             report["malware"] = malware.scan(data)
             if report["malware"]["status"] == "CLEAN":
-                with (
-                    _extraction,
-                    tempfile.TemporaryDirectory(prefix="trustdesk_scan_") as folder,
-                ):
+                with _extraction:
                     _stages[key] = "Validating structure"
                     structure(data, ext)
                     report["validation"] = "VALID"
-                    path = Path(folder) / ("source" + ext)
-                    path.write_bytes(data)
                     _stages[key] = "Extracting text"
-                    extraction = extract_text_from_file(path)
+                    extraction = extract_text(data, ext)
                 report.update(
                     extraction=extraction.extraction_status,
                     **extraction.metadata(),
@@ -201,10 +203,10 @@ def rescreen(db, row, report, user):
         raise HTTPException(409, "Original unavailable. Upload a replacement.")
     checksum = row.checksum_sha256
     db.rollback()
-    data = path.read_bytes()
-    if checksum and checksum != compute_sha256(data):
+    data, actual = read_original(path)
+    if checksum and checksum != actual:
         raise HTTPException(409, "File integrity check failed.")
     ext = path.suffix.lower()
     if not data or ext not in MIME:
         raise HTTPException(409, "Original unavailable. Upload a replacement.")
-    return screen(data, ext, (user, None), report, existing=True)
+    return screen(data, ext, (user, None), report, existing=True, checksum=actual)
