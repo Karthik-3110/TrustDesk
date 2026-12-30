@@ -107,6 +107,7 @@ export function DocumentUploadQueue({
       done = false
     update(id, {
       stage: 'Uploading',
+      notice: null,
       error: null,
       result: null,
       progress: null,
@@ -145,7 +146,10 @@ export function DocumentUploadQueue({
         stage: result.endsWith('failed') ? 'Failed' : 'Completed',
         result,
         scan: scanLabel(data),
-        error: result.endsWith('failed')
+        notice: data.validation?.duplicate
+          ? 'This replacement is identical to an earlier version.'
+          : null,
+        error: result.endsWith('failed') || data.scan_status === 'requires_review'
           ? data.validation?.action || data.screening_summary
           : blockedReason,
       })
@@ -312,6 +316,7 @@ export function DocumentUploadQueue({
               <progress value={row.progress} max="100" />
             </label>
           )}
+          {row.notice && <p role="status">{row.notice}</p>}
           {row.error && <p role="alert">{row.error}</p>}
         </div>
       ))}
