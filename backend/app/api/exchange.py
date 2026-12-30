@@ -17,7 +17,15 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse
-from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
@@ -45,14 +53,15 @@ from app.db.models import Submission as S
 from app.db.models import SubmissionEvent as Event
 from app.services import document_matching as matching
 from app.services.audit_service import record_audit_event
-from app.services.document_classifier import ExpectedType
+from app.services.document_classifier import Category, ExpectedType
 from app.services.document_classifier import current as classification_current
 from app.services.document_evidence import ALIASES, suggestions
 from app.services.invitation_service import _hash_token
 from app.services.publishing_service import public_org_filter
-from app.services.risk_engine import applicant_view, persist
+from app.services.risk_engine import applicant_view, decide, persist
 from app.services.screening_service import MIME, screen, validate_upload
 from app.services.storage_service import (
+    compute_sha256,
     delete_storage_file,
     resolve_storage_path,
     save_document_bytes,
@@ -101,7 +110,9 @@ def audit(db, r, user, action, s=None):
     )
 
 
-def event(db, r, s, user, action, feedback="", notes="", file=None):
+def event(
+    db, r, s, user, action, feedback="", notes="", file=None, confirmed_type=None
+):
     s.version += 1
     db.add(
         Event(
@@ -111,6 +122,7 @@ def event(db, r, s, user, action, feedback="", notes="", file=None):
             status=s.status,
             feedback=feedback,
             notes=notes,
+            confirmed_type=confirmed_type,
             attachment_id=file.id if file else None,
         )
     )
@@ -196,6 +208,30 @@ class Requirement(Body):
     formats: list[
         Literal["pdf", "docx", "jpeg", "jpg", "png", "bmp", "webp", "tiff"]
     ] = Field(min_length=1, max_length=len(MIME))
+
+    @model_validator(mode="before")
+    @classmethod
+    def certificate_defaults(cls, value):
+        if isinstance(value, dict) and "formats" not in value:
+            name = value.get("name")
+            kind = value.get("expected_type")
+            if kind == "CERTIFICATE" or (
+                not kind
+                and isinstance(name, str)
+                and suggestions(name) == ["CERTIFICATE"]
+            ):
+                return {**value, "formats": ["pdf", "png", "jpg", "jpeg"]}
+        return value
+
+    @field_validator("formats", mode="before")
+    @classmethod
+    def normalize_formats(cls, value):
+        if isinstance(value, list):
+            return [
+                v.lower().removeprefix(".") if isinstance(v, str) else v for v in value
+            ]
+        return value
+
     mb: int = Field(ge=1, le=settings.max_upload_bytes // MB)
     files: int = Field(ge=1, le=settings.max_upload_files)
 
@@ -737,6 +773,42 @@ def current(db, s):
     )
 
 
+def duplicate_peers(files):
+    # Only current relationships in this submission. Never compare scan history.
+    by_hash = {}
+    peers = {}
+    for d in files:
+        if not d.current or not d.checksum_sha256:
+            continue
+        other = by_hash.setdefault((d.submission_id, d.checksum_sha256), d)
+        if other.id != d.id:
+            peers[d.id] = other
+            peers.setdefault(other.id, d)
+    return peers
+
+
+def duplicate_report(d, peer):
+    report = d.security_report
+    flag = "APPLICATION" if peer else "NONE"
+    if not report or report.get("duplicate") == flag:
+        return report
+    revised = decide({**report, "duplicate": flag})
+    # Advisory maintenance must never change any security clearance.
+    if revised["blocking_reasons"] != report.get("blocking_reasons"):
+        return {**report, "duplicate": flag}
+    return revised
+
+
+def sync_duplicates(db, s):
+    files = current(db, s)
+    peers = duplicate_peers(files)
+    for d in files:
+        report = duplicate_report(d, peers.get(d.id))
+        if report != d.security_report:
+            d.security_report = report
+            d.security_decision = report["final_decision"]
+
+
 def fresh(s, version):
     check(version == s.version, "This submission changed. Refresh before continuing.")
 
@@ -789,12 +861,17 @@ def upload(
     progress: Annotated[UUID | None, Form()] = None,
 ):
     r, s = applicant(db, user, sid)
-    req, _ = upload_target(db, r, s, requirement, replace, version)
+    req, target = upload_target(db, r, s, requirement, replace, version)
     name, ext, data = validate_upload(file)
     check(ext[1:] in req["formats"], "Format not allowed for this requirement.", 415)
     check(
         len(data) <= req["mb"] * MB, "File exceeds this requirement's size limit.", 413
     )
+    if target:
+        check(
+            target.checksum_sha256 != compute_sha256(data),
+            "This file is identical to the current version. Please select a different file if you want to replace it.",
+        )
     uid, tid = user.id, r.tenant_id
     db.commit()
     key = None
@@ -842,28 +919,10 @@ def upload(
             scan=scan,
             security=security,
         )
-        duplicate = db.query(File).filter_by(
-            submission_id=sid, checksum_sha256=report["sha256"]
-        )
-        if old and old.checksum_sha256 == report["sha256"]:
-            report["duplicate"] = "UNCHANGED"
-        elif duplicate.first():
-            report["duplicate"] = "APPLICATION"
-        elif (
-            db.query(File)
-            .join(S, S.id == File.submission_id)
-            .join(R, R.id == S.request_id)
-            .filter(
-                R.tenant_id == tid,
-                File.checksum_sha256 == report["sha256"],
-                File.locked,
-            )
-            .first()
-        ):
-            report["duplicate"] = "ORGANIZATION"
         persist(d, report)
         db.add(d)
         db.flush()
+        sync_duplicates(db, s)
         if d.security_decision == "QUARANTINE":
             event(db, r, s, user, "malware_incident", file=d)
         event(
@@ -898,9 +957,22 @@ def remove(sid: int, fid: int, version: int, db: DB, user: Actor):
             .order_by(File.version.desc())
             .first()
         ).current = True
+    db.flush()
+    sync_duplicates(db, s)
     event(db, r, s, user, "document_removed", file=d)
     db.commit()
     return {"ok": True}
+
+
+def cleared(d):
+    report = d.security_report
+    return (
+        d.security in CLEAR
+        and bool(report)
+        and report.get("security_status") == "CLEARED"
+        and report.get("submission_eligible")
+        and decide(dict(report))["submission_eligible"]
+    )
 
 
 def validate_files(r, files):
@@ -922,10 +994,10 @@ def validate_files(r, files):
         )
     for d in files:
         check(
-            d.security_report
-            and d.security_report.get("submission_eligible")
-            and d.security in CLEAR,
-            "Resolve all security checks before continuing.",
+            cleared(d),
+            (d.security_report or {}).get("action")
+            if d.security_report and not d.security_report.get("submission_eligible")
+            else "Resolve all security checks before continuing.",
         )
         check(d.decision != "REPLACEMENT_REQUIRED", "Replace every requested file.")
         check(
@@ -1004,16 +1076,19 @@ class Review(Body):
     feedback: str = ""
     notes: str = ""
     due: AwareDatetime | None = None
-    accept_remaining: bool = False
+    accept_remaining: bool = False  # legacy clients cannot bypass individual acceptance
+    confirmed_type: Category | None = None
 
 
-@router.post(ORG + "/incoming/{sid}/{action}")
+@router.post(ORG + "/incoming/{sid}/{action}", response_model=views.ReviewerDetail)
 def review(
     sid: int,
     action: Literal[
         "assign",
         "start",
         "accept",
+        "reopen",
+        "confirm_type",
         "replace",
         "feedback",
         "corrections",
@@ -1033,9 +1108,19 @@ def review(
             else "submissions." + action,
         )
     r, s = incoming(db, a, sid)
-    fresh(s, body.version)
     check(s.status in PENDING)
-    file = None
+    files = current(db, s)
+    policy = review_policy(r, s, files, a)
+    file = next((d for d in files if d.id == body.file), None)
+    if (
+        action == "accept"
+        and file
+        and file.decision == "ACCEPTED"
+        and policy["reviewing"]
+        and cleared(file)
+    ):
+        return detail(db, r, s, a)
+    fresh(s, body.version)
     if action == "assign":
         check(
             "submissions.assign" in PERMISSIONS[a.membership.role],
@@ -1070,38 +1155,38 @@ def review(
             s.reviewer = s.reviewer or a.user.id
         else:
             check(s.status == "UNDER_REVIEW", "Start review first.")
-            files = current(db, s)
             if action in ("replace", "reject"):
                 check(
-                    len(body.feedback) >= 5,
+                    len(body.feedback) >= 5
+                    and sum(x.isalnum() for x in body.feedback) >= 3,
                     "Explain the reason in at least five characters.",
                     422,
                 )
-            if action in ("accept", "replace", "feedback"):
-                file = found(next((d for d in files if d.id == body.file), None))
-                check(file.locked and (action == "replace" or file.security in CLEAR))
+            if action in ("accept", "replace", "feedback", "reopen", "confirm_type"):
+                found(file)
+                check(
+                    action in policy["actions"].get(file.id, []),
+                    "Action unavailable for this version.",
+                )
                 if action == "feedback":
-                    check(body.feedback or body.notes, "Enter feedback or a note.", 422)
+                    check(body.feedback, "Enter document feedback.", 422)
+                    file.feedback = body.feedback
+                elif action == "confirm_type":
+                    check(body.confirmed_type, "Select the actual document type.", 422)
+                elif action == "reopen":
+                    file.decision = "PENDING"
+                elif action == "accept":
+                    file.decision = "ACCEPTED"
                 else:
-                    file.decision = (
-                        "ACCEPTED" if action == "accept" else "REPLACEMENT_REQUIRED"
-                    )
-                if action != "feedback" or body.feedback:
+                    file.decision = "REPLACEMENT_REQUIRED"
                     file.feedback = body.feedback
             elif action == "approve":
-                validate_files(r, files)
-                for d in files:
-                    if body.accept_remaining:
-                        d.decision = "ACCEPTED"
-                    check(
-                        d.decision == "ACCEPTED"
-                        or not r.spec["requirements"][d.requirement]["required"],
-                        "Accept all mandatory files first.",
-                    )
+                check(policy["can_approve"], policy["approval_reason"])
                 s.status = "APPROVED"
             elif action == "reject":
                 s.status = "REJECTED"
-            elif action == "corrections":
+            if action in ("replace", "corrections"):
+                authorize(a, "submissions.request_corrections")
                 check(
                     any(d.decision == "REPLACEMENT_REQUIRED" for d in files),
                     "Select a document and request replacement first.",
@@ -1109,26 +1194,150 @@ def review(
                 s.status = "CORRECTION_REQUESTED"
                 s.correction_due = body.due
                 writable(db, r, s)
-        if action in ("start", "approve", "reject", "corrections"):
+        if action in (
+            "start",
+            "approve",
+            "reject",
+            "corrections",
+            "replace",
+            "feedback",
+            "accept",
+            "reopen",
+        ):
+            message = {
+                "feedback": "Document feedback added",
+                "accept": "Document accepted",
+                "reopen": "Document review reopened",
+            }.get(action, s.status.lower().replace("_", " "))
             notify(
                 db,
                 s.applicant,
-                a.tenant.name
-                + " · "
-                + r.title
-                + " · "
-                + s.status.lower().replace("_", " "),
+                f"{a.tenant.name} · {r.title} · {message}",
                 f"/my-submissions/{sid}",
                 tasks if action != "start" else None,
             )
-    event(db, r, s, a.user, action, body.feedback, body.notes, file)
+    if action not in ("accept", "replace", "feedback", "reopen", "confirm_type"):
+        file = None
+    event(
+        db,
+        r,
+        s,
+        a.user,
+        action,
+        body.feedback,
+        body.notes,
+        file,
+        body.confirmed_type if action == "confirm_type" else None,
+    )
+    db.flush()
+    result = detail(db, r, s, a)
     db.commit()
-    return {"ok": True}
+    return result
 
 
-def file_data(d, staff_view=False):
+def review_policy(r, s, files, a):
+    permissions = PERMISSIONS[a.membership.role]
+    authorized = (
+        "submissions.review" in permissions
+        and s.applicant != a.user.id
+        and (s.reviewer in (None, a.user.id) or a.membership.role in ("owner", "admin"))
+    )
+    reviewing = authorized and s.status == "UNDER_REVIEW"
+    required = [i for i, req in enumerate(r.spec["requirements"]) if req["required"]]
+    mandatory = [d for d in files if d.requirement in required]
+    missing = len(set(required) - {d.requirement for d in mandatory})
+    accepted = sum(d.decision == "ACCEPTED" for d in mandatory)
+    actions = {}
+    if reviewing:
+        for d in files:
+            if not d.locked or d.decision == "REPLACEMENT_REQUIRED":
+                continue
+            allowed = actions[d.id] = ["feedback"]
+            if d.decision == "ACCEPTED":
+                allowed.append("reopen")
+            elif (
+                r.spec["resubmit"]
+                and "submissions.request_corrections" in permissions
+                and (not r.spec["attempts"] or s.revision < r.spec["attempts"])
+            ):
+                allowed.append("replace")
+            if cleared(d):
+                if d.decision == "PENDING":
+                    allowed.append("accept")
+                if d.classification_status in ("UNCERTAIN", "MISMATCH", "UNAVAILABLE"):
+                    allowed.append("confirm_type")
+    reason = ""
+    if not authorized or "submissions.approve" not in permissions:
+        reason = "Approval requires the assigned reviewer or an administrator."
+    elif not reviewing:
+        reason = "Start review first." if s.status in PENDING else "Review is closed."
+    else:
+        try:
+            validate_files(r, files)
+            check(all(d.locked for d in files), "Wait for resubmission.")
+            check(accepted == len(mandatory), "Accept all mandatory files first.")
+        except HTTPException as exc:
+            reason = exc.detail
+    return {
+        "reviewing": reviewing,
+        "can_start": authorized and s.status in ("SUBMITTED", "RESUBMITTED"),
+        "can_approve": not reason,
+        "approval_reason": reason,
+        "actions": actions,
+        "security": "submissions.security" in permissions,
+        "required": len(mandatory) + missing,
+        "accepted": accepted,
+        "pending": missing + sum(d.decision == "PENDING" for d in mandatory),
+        "replacements": sum(d.decision == "REPLACEMENT_REQUIRED" for d in files),
+    }
+
+
+def eligibility(db, r, s, files):
+    if s.status not in ("DRAFT", "CORRECTION_REQUESTED"):
+        return {
+            "eligible": False,
+            "message": "Application submitted successfully."
+            if s.status in PENDING
+            else s.status.title(),
+        }
+    try:
+        writable(db, r, s)
+        check(
+            not any(d.decision == "REPLACEMENT_REQUIRED" for d in files),
+            "Replace the requested document before submitting.",
+        )
+        check(
+            not any(d.processing_status == "PENDING" for d in files),
+            "Document security screening is still in progress.",
+        )
+        check(
+            not any(d.security == "REVIEW" for d in files),
+            "Awaiting security review. Wait for clearance or replace the flagged file.",
+        )
+        validate_files(r, files)
+    except HTTPException as exc:
+        return {"eligible": False, "message": exc.detail}
+    manual = any(
+        d.classification_status in ("UNCERTAIN", "MISMATCH", "UNAVAILABLE")
+        for d in files
+    )
+    return {
+        "eligible": True,
+        "manual": manual,
+        "message": "Ready for submission with manual document verification."
+        if manual
+        else "Ready for submission.",
+    }
+
+
+def file_data(d, staff_view=False, *, peers=None, requirements=None):
+    peer = peers.get(d.id) if peers else None
+    report = duplicate_report(d, peer) if peers is not None else d.security_report
+    validation = applicant_view(report)
+    if validation and peer:
+        validation["duplicate_requirement"] = requirements[peer.requirement]["name"]
     result = {
-        "validation": applicant_view(d.security_report),
+        "validation": validation,
         "refresh_type": matching.eligible(d)
         and not classification_current(d.security_report["classification"]),
         "id": d.id,
@@ -1147,7 +1356,7 @@ def file_data(d, staff_view=False):
     }
     if staff_view:
         result.update(
-            report=d.security_report,
+            report=report,
             model=d.scan.get("model_version"),
             risk=d.scan.get("risk_level"),
         )
@@ -1187,13 +1396,28 @@ def detail(db, r, s, a=None):
     spec = request_data(r, t)
     if s.requirement_snapshot is not None:
         spec["requirements"] = s.requirement_snapshot
+    files = files.order_by(File.id).all()
+    active = [d for d in files if d.current]
+    peers = duplicate_peers(active)
+    if a:
+        data["review"] = review_policy(r, s, active, a)
+    else:
+        data["eligibility"] = eligibility(db, r, s, active)
     data.update(
         spec=spec,
         phone=s.phone,
         message=s.message,
-        files=[file_data(d, bool(a)) for d in files.order_by(File.id)],
+        files=[
+            file_data(d, bool(a), peers=peers, requirements=spec["requirements"])
+            for d in files
+        ],
         history=[
             dict(
+                id=e.id,
+                reviewer=name
+                if e.attachment_id and (e.feedback or e.confirmed_type)
+                else None,
+                confirmed_type=e.confirmed_type,
                 action=e.action,
                 feedback=e.feedback,
                 status=e.status,
@@ -1201,7 +1425,10 @@ def detail(db, r, s, a=None):
                 file=e.attachment_id,
                 **({"notes": e.notes, "actor": e.actor} if a else {}),
             )
-            for e in db.query(Event).filter_by(submission_id=s.id).order_by(Event.id)
+            for e, name in db.query(Event, User.full_name)
+            .join(User, User.id == Event.actor)
+            .filter(Event.submission_id == s.id)
+            .order_by(Event.id)
             if (not a or not e.action.startswith(("document_", "screening_", "save")))
             and (a or e.action != "assign" and (e.action != "feedback" or e.feedback))
         ],
@@ -1243,7 +1470,7 @@ def extracted(d):
 def download(db, s, fid, staff_view=False, text_only=False):
     d = found(db.query(File).filter_by(id=fid, submission_id=s.id).first())
     check(
-        d.security in CLEAR and (d.locked or (not staff_view and d.current)),
+        cleared(d) and (d.locked or (not staff_view and d.current)),
         "File restricted.",
         403,
     )
@@ -1288,7 +1515,7 @@ def restricted(db, a):
             File.security == "REVIEW",
             File.security_decision == "MANUAL_SECURITY_REVIEW",
             S.applicant != a.user.id,
-            S.status.in_(["DRAFT", "CORRECTION_REQUESTED"]),
+            S.status.in_(["DRAFT", "CORRECTION_REQUESTED", *PENDING]),
         )
     )
 
@@ -1338,7 +1565,6 @@ def clear(
 ):
     d = found(restricted(db, a).filter(File.id == fid).with_for_update().first())
     s = db.get(S, d.submission_id)
-    from app.services.risk_engine import decide
 
     req = db.get(R, s.request_id).spec["requirements"][d.requirement]
     old = d.security_report["classification"]
@@ -1604,7 +1830,9 @@ def retry_file(sid: int, fid: int, db: DB, user: Actor):
         "Requirement changed. Refresh first.",
     )
     scan.pop("suspicious_chunks", None)
-    report["duplicate"] = (d.security_report or {}).get("duplicate", "NONE")
+    report["duplicate"] = (
+        "APPLICATION" if fid in duplicate_peers(current(db, s)) else "NONE"
+    )
     persist(d, report)
     d.scan = scan
     d.security = exchange_status(scan, report)
@@ -1667,7 +1895,9 @@ def retry_incoming(
         "Requirement changed. Refresh first.",
     )
     scan.pop("suspicious_chunks", None)
-    report["duplicate"] = (d.security_report or {}).get("duplicate", "NONE")
+    report["duplicate"] = (
+        "APPLICATION" if fid in duplicate_peers(current(db, s)) else "NONE"
+    )
     persist(d, report)
     d.scan = scan
     d.security = exchange_status(scan, report)
