@@ -188,7 +188,8 @@ def _process(
         "requested_download": allow_public_download,
         "requested_login": require_visitor_login,
     }
-    result, chunks = screen(data, ext, (user_id, request_id), report, detected_mime=detected_mime, checksum=checksum)
+    pages = []
+    result, chunks = screen(data, ext, (user_id, request_id), report, detected_mime=detected_mime, checksum=checksum, extracted_pages=pages)
     tenant = (
         db.query(Tenant).filter_by(id=tenant_id, status="active").with_for_update(read=True).first()
     )
@@ -363,6 +364,9 @@ def _process(
                     doc.publication_status = "internal"
         elif not document_id or retry_original:
             activate_version(db, doc, version, user_id, False)
+        if not external and pages and doc.current_version_id == version.id:
+            from app.services.ai.index import stage
+            stage(db, pages, checksum, document_id=doc.id)
         for action in (
             (["malware_incident"] if version.security_decision == "QUARANTINE" else [])
             + ["version_uploaded" if document_id else "uploaded", "scanned"]
