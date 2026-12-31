@@ -51,7 +51,7 @@ export function LibraryAssistant() {
             <div key={c.citation_id}>
               <blockquote>{c.excerpt}</blockquote>
               <Link className="link" to={'/explore/documents/' + c.document_id}>
-                {c.organization_name} · {c.title}, page {c.page}
+                {c.organization_name} · {c.title}, v{c.version_number}{c.page ? ', page ' + c.page : ''}
               </Link>
             </div>
           ))}
