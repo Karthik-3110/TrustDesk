@@ -23,6 +23,7 @@ const NAV_ITEMS = [
   { key: 'organizations', label: 'Organizations', Icon: Building2 },
   { key: 'users', label: 'Platform users', Icon: Users },
   { key: 'screening', label: 'Document screening', Icon: ShieldCheck },
+  { key: 'ai', label: 'AI monitoring', Icon: Activity },
   { key: 'audit', label: 'Audit logs', Icon: Activity },
   { key: 'settings', label: 'Platform settings', Icon: Settings2 },
 ]
