@@ -16,7 +16,7 @@ sys.path.insert(0, str(BACKEND_DIR))
 from app.db.database import engine, Base
 
 # Import models so Alembic can detect all tables
-from app.db import models
+from app.db import ai, models
 
 
 # Load Alembic configuration
