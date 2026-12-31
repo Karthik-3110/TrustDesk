@@ -1,3 +1,4 @@
+import {Monitoring} from '../../features/ai/Dashboards'
 import { superAdminApi } from '../../services/api/superadmin'
 import { Verification, Reports } from './Verification'
 import { useCallback, useEffect, useState } from 'react'
@@ -929,6 +930,7 @@ export function SuperAdminDashboardPage() {
           </div>
         )}
 
+        {tab === 'ai' && <Monitoring />}
         {tab === 'audit' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
