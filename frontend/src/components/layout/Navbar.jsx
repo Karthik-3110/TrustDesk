@@ -127,6 +127,8 @@ export function Navbar() {
         {link('/organization', 'Dashboard', LayoutDashboard)}
         {org?.permissions?.includes('requests.read') && link('/organization/requests','Document Requests',Files)}
         {org?.permissions?.includes('submissions.read') && link('/organization/incoming','Incoming Submissions',Inbox)}
+        {org && link('/organization/assistant', 'AI Assistant', MessagesSquare)}
+        {org && ['owner','admin'].includes(org.role) && link('/organization/knowledge', 'Knowledge Base', Files)}
         {org && link('/organization/documents', 'Documents', Files)}
         {org &&
           ['owner', 'admin', 'reviewer'].includes(org.role) &&
