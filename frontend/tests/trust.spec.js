@@ -13,6 +13,8 @@ test('independent admin session and mobile public directory', async ({
   await expect(
     page.getByText('Platform Overview', { exact: true }),
   ).toBeVisible()
+  await page.getByText('AI monitoring', { exact: true }).click()
+  await expect(page.getByText('Recent routing decisions')).toBeVisible()
   await page.getByText('Document screening', { exact: true }).click()
   await expect(page.getByText('Sentinel services')).toBeVisible()
   await page.getByText('Applications & verification').click()
