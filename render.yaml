@@ -49,6 +49,10 @@ services:
         value: /var/data/documents
       - key: CLAMAV_HOST
         sync: false
+      - key: HF_HOME
+        value: /var/data/huggingface
+      - key: AI_INDEX_WORKER
+        value: "true"
       - key: SENTINEL_MODEL_PATH
         value: /var/data/sentinel_distilbert_v3_1
       - key: SENTINEL_DEVICE
