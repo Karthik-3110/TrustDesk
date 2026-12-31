@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from alembic.runtime.migration import MigrationContext
@@ -10,7 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.api import exchange, security_reports, trust, workspace
+from app.api import ai, exchange, security_reports, trust, workspace
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.documents import profile_router as org_public_profile_router
@@ -57,9 +59,17 @@ async def lifespan(_: FastAPI):
     from app.services.document_classifier import classifier
     await to_thread(classifier.load)
     await to_thread(malware.health)
+    stop = asyncio.Event()
+    worker = None
+    if settings.app_env != "test" and os.getenv("AI_INDEX_WORKER", "true").lower() == "true":
+        worker = asyncio.create_task(ai.index.serve(stop))
     try:
         yield
     finally:
+        stop.set()
+        if worker:
+            await worker
+        await ai.providers.close()
         engine.dispose()
 
 
@@ -82,6 +92,7 @@ app.add_middleware(
     expose_headers=["X-Has-More"],
 )
 
+app.include_router(ai.router)
 app.include_router(exchange.router)
 app.include_router(security_reports.router)
 app.include_router(workspace.router)
