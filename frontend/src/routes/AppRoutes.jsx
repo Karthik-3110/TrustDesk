@@ -21,6 +21,8 @@ const PublicDocumentReaderPage = lazyPage(() => import('../pages/public/PublicDo
 const Login = lazyPage(() => import('../pages/auth/Login'), 'Login')
 const Register = lazyPage(() => import('../pages/auth/Register'), 'Register')
 const ForgotPassword = lazyPage(() => import('../pages/auth/ForgotPassword'), 'ForgotPassword')
+const Assistant = lazyPage(() => import('../features/ai/Assistant'), 'Assistant')
+const Knowledge = lazyPage(() => import('../features/ai/Dashboards'), 'Knowledge')
 const OrganizationPage = lazyPage(() => import('../pages/organization/OrganizationPage'), 'OrganizationPage')
 const OrganizationDocumentsPage = lazyPage(() => import('../pages/organization/OrganizationDocumentsPage'), 'OrganizationDocumentsPage')
 const OrganizationMembersPage = lazyPage(() => import('../pages/organization/OrganizationMembersPage'), 'OrganizationMembersPage')
@@ -152,6 +154,8 @@ export function AppRoutes() {
                 <Route path="/my-submissions" element={account(<Directory mode="mine"/>)} />
                 <Route path="/my-submissions/:id" element={account(<Application/>)} />
                 <Route path="/notifications" element={account(<Notices/>)} />
+                <Route path="/organization/assistant" element={workspace(<div className="page"><Assistant org={org?.organization_id}/></div>)} />
+                <Route path="/organization/knowledge" element={workspace(<Knowledge org={org?.organization_id}/>,['admin','owner'])} />
                 <Route path="/organization/requests" element={workspace(<Directory mode="requests"/>,['owner','admin','document_manager'])} />
                 <Route path="/organization/requests/:id" element={workspace(<Requests/>,['owner','admin','document_manager'])} />
                 <Route path="/organization/incoming" element={workspace(<Directory mode="incoming"/>,['owner','admin','reviewer'])} />
