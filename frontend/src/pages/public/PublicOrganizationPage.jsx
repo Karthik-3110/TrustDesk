@@ -1,3 +1,4 @@
+import {Assistant} from '../../features/ai/Assistant'
 import {Directory} from '../../features/exchange/Lists'
 import {useResource} from '../../hooks/useResource'
 import { Report } from '../Workspaces'
@@ -11,14 +12,11 @@ import {
   Download,
   ExternalLink,
   FileText,
-  Loader2,
   Mail,
   Search,
-  MessagesSquare,
 } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import {
-  askPublicQuestion,
   fetchPublicOrganizationDocuments,
   fetchPublicOrganizationProfile,
 } from '../../services/api/public'
@@ -42,11 +40,8 @@ export function PublicOrganizationPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
-  // Scoped AI Q&A
-  const [question, setQuestion] = useState('')
-  const [aiResult, setAiResult] = useState(null)
   const pending = useRef(null)
-  const [asking, setAsking] = useState(false)
+
 
   async function loadProfileAndDocs(
     nextPage = 1,
@@ -96,25 +91,6 @@ export function PublicOrganizationPage() {
       pending.current?.abort()
     }
   }, [slug])
-
-  async function handleAsk(e) {
-    e.preventDefault()
-    if (question.trim().length < 3) return
-    setError('')
-    setAsking(true)
-    setAiResult(null)
-    try {
-      const res = await askPublicQuestion({
-        question: question.trim(),
-        organizationSlug: slug,
-      })
-      setAiResult(res)
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setAsking(false)
-    }
-  }
 
   const totalPages = Math.max(1, Math.ceil(total / 12))
 
@@ -203,7 +179,8 @@ export function PublicOrganizationPage() {
       <p className="text-brand">
         Verified organization / {org.organization_type}
       </p>
-      <div className="actions">{['Overview','Public Documents','Open Requests'].map(x=><button key={x} className={'btn '+(x===tab?'primary':'')} onClick={()=>choose(x)}>{x}{x==='Open Requests'&&requests.data?' ('+requests.data.total+')':''}</button>)}</div>
+      <div className="actions">{['Overview','Public Documents','Open Requests','Ask AI'].map(x=><button key={x} className={'btn '+(x===tab?'primary':'')} onClick={()=>choose(x)}>{x}{x==='Open Requests'&&requests.data?' ('+requests.data.total+')':''}</button>)}</div>
+      {tab==='Ask AI'&&<Assistant scope="public" org={org.organization_id} key={org.organization_id}/>}
       {tab==='Open Requests'&&<Directory slug={slug}/>}
       <div className="space-y-4" hidden={tab!=='Overview'}>
       {isAuthenticated && <Report slug={slug} />}
@@ -232,50 +209,6 @@ export function PublicOrganizationPage() {
           {mounted && <DocumentUploadQueue slug={slug} />}
         </div>
       )}
-      {/* Scoped AI Question Answering */}
-      <div className="rounded-md border border-teal-500/20 bg-surface p-5 space-y-3">
-        <div className="flex items-center gap-2 text-xs font-semibold text-ink">
-          <MessagesSquare className="h-4 w-4 text-brand" />
-          Ask about {org.name}&apos;s published documents
-        </div>
-        <form onSubmit={handleAsk} className="flex flex-col gap-2 sm:flex-row">
-          <input
-            type="text"
-            placeholder="Ask a question grounded in this organization's public library..."
-            required
-            minLength={3}
-            maxLength={600}
-            aria-label="Question"
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            className="flex-1 rounded-md border border-line bg-canvas px-3 py-2 text-sm text-ink"
-          />
-          <Button type="submit" variant="primary" size="sm" disabled={asking}>
-            {asking ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Ask'}
-          </Button>
-        </form>
-        {aiResult && (
-          <div className="rounded-md border border-line bg-canvas p-4 text-xs text-ink space-y-2">
-            <p className="whitespace-pre-wrap leading-relaxed">
-              {aiResult.answer}
-            </p>
-            {aiResult.citations?.length > 0 && (
-              <div className="flex flex-wrap gap-2 border-t border-line pt-2">
-                {aiResult.citations.map((c) => (
-                  <Link
-                    key={c.citation_id}
-                    to={`/explore/documents/${c.document_id}`}
-                    className="rounded border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-brand"
-                  >
-                    [{c.citation_id}] {c.title} (p.{c.page})
-                  </Link>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
       </div>
       {tab==='Public Documents'&&<>
       {/* Filters */}
