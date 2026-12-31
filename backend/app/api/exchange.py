@@ -877,7 +877,8 @@ def upload(
     key = None
     try:
         report = {"purpose": "external", "expected_type": req.get("expected_type")}
-        scan, _ = screen(data, ext, (uid, progress), report, detected_mime=detected_mime, checksum=checksum)
+        pages = []
+        scan, _ = screen(data, ext, (uid, progress), report, detected_mime=detected_mime, checksum=checksum, extracted_pages=pages)
         scan.pop("suspicious_chunks", None)
         security = exchange_status(scan, report)
         r, s = applicant(db, user, sid, True)
@@ -923,6 +924,9 @@ def upload(
         db.add(d)
         db.flush()
         sync_duplicates(db, s)
+        if pages and security == "SAFE":
+            from app.services.ai.index import stage
+            stage(db, pages, checksum, attachment_id=d.id)
         if d.security_decision == "QUARANTINE":
             event(db, r, s, user, "malware_incident", file=d)
         event(
