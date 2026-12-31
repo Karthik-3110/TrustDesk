@@ -49,6 +49,7 @@ def screen(
     existing=False,
     checksum: str | None = None,
     detected_mime: str | None = None,
+    extracted_pages=None,
 ):
     start = time.monotonic()
     diagnostics = {}
@@ -188,6 +189,8 @@ def screen(
             scan_status="failed",
             screening_summary=report.get("error", report["action"]),
         )
+    if extracted_pages is not None and result.get("scan_status") == "safe" and chunks:
+        extracted_pages.extend({"page": p["page"], "text": p["text"].replace("\x00", " ")} for p in extraction.pages)
     return result, chunks
 
 
