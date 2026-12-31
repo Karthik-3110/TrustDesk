@@ -23,7 +23,9 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
   const click = (page, name) =>
     page.getByRole('button', { name, exact: true }).click()
   const org = await login('admin')
-  await org.getByLabel('Switch organization').selectOption({ label: 'Exchange QA' })
+  await org
+    .getByLabel('Switch organization')
+    .selectOption({ label: 'Exchange QA' })
   await org.getByText('Document Requests', { exact: true }).click()
   await org.getByText('Create Request', { exact: true }).click()
   await org.getByLabel('Request title').fill(title)
@@ -63,6 +65,25 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
   await click(org, 'Next')
   await click(org, 'Publish Request')
   await expect(org.getByText('Open public preview')).toBeVisible()
+  const visitor = await browser.newPage()
+  await visitor.goto('/explore/organizations/qa-exchange')
+  await click(visitor, 'Ask AI')
+  await expect(visitor.getByLabel(/Allow AI-generated/)).not.toBeChecked()
+  await visitor
+    .getByPlaceholder(/Ask a question/)
+    .fill('What is the deadline for ' + title + '?')
+  await click(visitor, 'Send')
+  await expect(
+    visitor.getByText('The deadline for ' + title + ' is', { exact: false }),
+  ).toBeVisible()
+  await expect(
+    visitor.getByRole('link', { name: 'View request', exact: true }),
+  ).toHaveAttribute('href', /\/apply\/\d+/)
+  await click(visitor, 'Which documents are required?')
+  await expect(
+    visitor.getByText(/Updated application \(Required\)/),
+  ).toBeVisible()
+  await visitor.close()
   const member = await login('member')
   await member.getByText('Available Requests', { exact: true }).click()
   await member.getByLabel('Search', { exact: true }).fill(title)
@@ -72,6 +93,13 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
     .getByText('View Details')
     .click()
   await click(member, 'Start Application')
+  const assistant = member
+    .locator('summary')
+    .filter({ hasText: 'Application assistant' })
+  await assistant.click()
+  await click(member, 'What is my application status?')
+  await expect(member.getByText(/Application records/)).toBeVisible()
+  await assistant.click()
   async function submit(label) {
     await member
       .locator('input[type=file]')
