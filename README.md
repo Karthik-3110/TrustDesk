@@ -19,7 +19,7 @@ Request and submission codes use PostgreSQL sequences. Each submission inherits 
 - Owners, admins and document managers build requests at `/organization/requests`. Publication requires a future deadline and a named mandatory document. Only verified, active, publicly discoverable portals can offer public requests. Start and expiry are computed on access. Times are stored in UTC and displayed locally.
 - Share `/apply/{id}` for public requests. Private invitations use an expiring grant for one verified email. Email links carry a random token in the URL fragment. Resending rotates its digest. Matching signed-in recipients can also open the grant through `/invited`. Revocation or expiry blocks access, including corrections. Renew access when extending a correction deadline.
 - Applicants discover requests at `/available` or on public profiles. Each account has one application per request at `/my-submissions`. Capacity counts initial submissions, including subsequent withdrawals. Corrections consume no extra slot. Save contact details before leaving. Uploads persist independently.
-- Owners and admins inspect flagged text at `/organization/incoming/security`. Suspicious or unreadable files require replacement. Library uploads and private submissions share the screening pipeline. External files have private storage keys and never create library documents or search chunks. Preserve storage alongside the database, including prior versions.
+- Owners and admins inspect flagged text at `/organization/incoming/security`. Suspicious or unreadable files require replacement. Library uploads and private submissions share the screening pipeline. External files have private storage keys. Current screened application attachments may have applicant-only AI chunks. They never enter organization or public search. Preserve storage alongside the database, including prior versions.
 - Owners, admins and reviewers use `/organization/incoming`. Owners and admins assign reviewers. Start review, accept files or mark individual replacements with feedback, then decide. An explicit correction deadline may extend beyond expiry. Closing, pausing or archiving blocks further uploads. Stale decisions require refreshing the page.
 - API routes under `/api/exchange` cover `available`, `invited`, `apply`, `mine`, `stats`, `notifications` and organization-scoped `requests`, `invitations`, `incoming`, `security` and `stats`. See the Document exchange group at `/docs` for payloads.
 - Set the first `ALLOWED_ORIGINS` entry to the frontend URL used in email links. Configure the existing SMTP credentials. In-app notices commit with the action. From `backend`, run `.venv/Scripts/python -m scripts.retry_exchange` periodically to retry up to 100 pending notices per run, with five attempts per notice. Use Resend on the request for failed invitations. SMTP delivery is separate from the database transaction.
@@ -32,7 +32,7 @@ Each upload goes through file type validation, ClamAV, structural checks and tex
 
 - `frontend/src` contains the React 19 and JavaScript app, Vite, Tailwind CSS 4, React Router, Axios, Firebase Web SDK and Lucide. `routes` lazy-loads pages. `components` holds shared layout and controls, `features/documents` holds the queue, forms, details and file viewer, and `contexts` manages identity and workspace selection.
 - `backend/app` contains FastAPI routes in `api`, access checks and configuration in `core`, SQLAlchemy models and sessions in `db`, and business logic in `services`. `backend/migrations` contains Alembic revisions. `backend/scripts` contains setup utilities.
-- PostgreSQL 17 stores identities, tenants, requests, invitations, memberships, audit events, settings, documents, versions and safe member-document chunks. Sequences generate U, T, O and D identifiers. Sequence gaps are normal. Public Q&A ranks keyword matches and returns cited extracts. The vector extension is enabled for compatibility. No external LLM or embedding service is required.
+- PostgreSQL 17 stores identities, tenants, requests, invitations, memberships, audit events, settings, documents, versions and safe member-document chunks. Sequences generate U, T, O and D identifiers. Sequence gaps are normal. Public Q&A ranks keyword matches and returns cited extracts. The scoped assistants use exact pgvector cosine distance and indexed PostgreSQL full-text search with optional cloud generation. They work without provider credentials.
 - PyMuPDF, python-docx and RapidOCR extract text. Sentinel V3.1 uses local PyTorch and Transformers DistilBERT weights in advisory review mode. `ml/` holds the active models, dataset utilities and evaluation results. Private files stay outside frontend assets.
 - `backend/tests` covers identity, tenant access, onboarding, screening and publication. `frontend/tests` contains local browser workflows.
 
@@ -172,6 +172,41 @@ python -m venv .venv
 ```
 
 Back up any existing database and private storage before migration. The database must provide pgvector. A database administrator can run `CREATE EXTENSION IF NOT EXISTS vector` before migration if the migration role lacks extension privileges. Never reset an existing volume to resolve a schema mismatch. Check `GET /health` for liveness and `GET /health/ready` for migration, vector and Sentinel checks. Use the independent administrator screening dashboard to verify the classifier and ClamAV. The API schema is at `/docs`.
+
+### Phase 4 knowledge base and assistants
+
+Run these commands from `backend` after installing dependencies and applying migrations. Use the same Hugging Face cache for setup, the API and any standalone worker. Render uses `HF_HOME=/var/data/huggingface`. Model downloads require network access. Normal inference reads the pinned revisions locally.
+
+```powershell
+.venv/Scripts/python -m scripts.knowledge download
+.venv/Scripts/python -m scripts.knowledge backfill --batch 100
+.venv/Scripts/python -m scripts.knowledge drain
+```
+
+`download` loads both all-MiniLM-L6-v2 and ms-marco-MiniLM-L-6-v2. Set `AI_DEVICE` to `cpu` or `cuda` with a suitable PyTorch build, or leave it blank for automatic selection. When changing either model update the matching revision, download again and restart all processes. Requeue existing documents after changing the embedding model or chunk policy. Changing the 384-vector width requires a schema migration.
+
+- Migration `ab0400000001` adds the index queue, retrieval chunks, conversations, question and answer pairs with feedback, citations, usage and decisions. PostgreSQL triggers queue work on document, version and attachment changes. Revision `ab0400000002` lets new uploads hand off screened page text to the worker. It clears this temporary text on completion or terminal failure.
+- The API runs a background worker outside test mode. To run separately, set `AI_INDEX_WORKER=false` on the API and start `.venv/Scripts/python -m scripts.knowledge worker` with access to the same database, files and models. Workers use row locks, 20-minute leases, three attempts and delayed retries. The one-shot drain processes due jobs only. Backfill preserves original files and skips excluded documents. Older files without current screening remain restricted until screened.
+- Each assistant checks the current scope, version, role and screening results. Public profiles have an **Ask AI** tab. Open **AI Assistant** in an organization, or **Application assistant** inside a record in **My Submissions**. Application status, feedback, deadlines and missing files come directly from exchange records. Anonymous chats are temporary. Signed-in history and feedback live in PostgreSQL. Protect database backups like the underlying documents. Access changes hide affected answers on subsequent reads.
+- Owners and admins manage **Knowledge Base** at `/organization/knowledge`. Inspect indexing details by expanding a title. Exclusion removes derived passages. Restoring a document cannot bypass approval or screening. Super Admin **AI monitoring** shows aggregate metrics and recent decisions without questions or document text. Availability is based on configuration and local cooldowns, not a live quota guarantee.
+
+#### Privacy and routing
+
+Use `backend/.env.example` for the complete configuration. Set provider keys only in the backend environment. The optional defaults are [Groq](https://console.groq.com/docs/rate-limits) `openai/gpt-oss-20b` and [Gemini](https://ai.google.dev/gemini-api/docs/pricing) `gemini-3.5-flash-lite`. Check account eligibility, retention terms, quotas and billing before enabling a key. The application never configures billing. Set `AI_ROUTER_ENABLED=false` for local-only operation. `AI_ALLOW_PRIVATE_CLOUD` is reserved and cannot enable private processing in this release.
+
+A workspace administrator must explicitly approve the current anonymous public version for both providers after reviewing its content and terms. The requester must opt in for each question. Only a limited public vocabulary is eligible. Personal files, login-only publications, internal documents and contextual follow-ups stay local. With no usable key, retrieval returns excerpts. For approved public material short facts prefer Groq, more complex comparisons prefer Gemini. The router considers context budgets, provider health, reported quota and optional cost weights. One alternative may be attempted. The API accepts only complete sentences quoted from supplied evidence, then rechecks permissions. This favors traceability over paraphrase. It cannot establish the truth of a document or detect every conflict.
+
+Search defaults to 220 tokens with 40 overlap, 20 candidates per retrieval method, reciprocal rank fusion with k=60, and five deduplicated reranked passages. The cross-encoder threshold is a raw score. Use the isolated database instructions below and run `.venv/Scripts/python -m pytest -qs tests/test_ai_evaluation.py` to compare semantic, hybrid and reranked search. The synthetic evaluation reports gold-document retrieval, cited excerpt relevance, expected text coverage, intent accuracy and timing. It does not measure free-form answer quality. The provider tests intercept transport locally.
+
+#### AI API
+
+See `/docs` for request schemas. Use the usual Firebase bearer token except for anonymous public questions and the independent Super Admin endpoint.
+
+- `GET/POST /api/ai/conversations` and `GET/PATCH/DELETE /api/ai/conversations/{id}` manage scoped history.
+- `POST /api/ai/stream` takes scope, organization code in `org`, question, optional application ID, signed-in chat ID and per-question consent. Read newline-delimited JSON progress events until a result or error arrives. Disable response buffering at the reverse proxy and enforce a shared perimeter rate limit across processes.
+- `GET /api/ai/sources/{id}` checks the same scope again. `POST /api/ai/messages/{id}/feedback` records a helpful vote.
+- `GET /api/organizations/{organization_id}/knowledge-base` accepts page, q and status. Append `/{document_id}/{action}` and POST index, reindex, retry, exclude, restore, approve-cloud or disable-cloud.
+- `GET /api/admin/ai` combines provider status, usage and routing statistics.
 
 ### Frontend
 
