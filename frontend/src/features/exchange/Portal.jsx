@@ -1,3 +1,4 @@
+import {Assistant} from '../ai/Assistant'
 import { categoriesByType } from './documentTypes'
 import { Validation, SecurityReport } from '../documents/SecurityReport'
 import { useState, useEffect, useRef } from 'react'
@@ -638,6 +639,7 @@ function Submission({ staff }) {
           Refresh status
         </button>
       )}
+      {!staff && <details className="min-w-0"><summary className="text-brand cursor-pointer">Application assistant</summary><Assistant scope="personal" org={r.org} application={s.id}/></details>}
       {resource.loading && <p role="status">Updating application...</p>}
       {!staff && !editing && s.eligibility?.message && (
         <p>{s.eligibility.message}</p>
