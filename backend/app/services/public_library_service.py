@@ -544,6 +544,7 @@ def answer_public_question(
             detail="Please enter a question of at least 3 characters.",
         )
 
+    from app.db.ai import Knowledge
     is_auth = current_user is not None
     keywords = _extract_keywords(cleaned_q)
 
@@ -558,6 +559,7 @@ def answer_public_question(
             Document.current_version_id == DocumentChunk.version_id,
             DocumentVersion.is_current_published.is_(True),
             DocumentVersion.scan_status == "safe",
+            ~select(Knowledge.id).where(Knowledge.document_id == Document.id, Knowledge.excluded).exists(),
         )
     )
 
@@ -574,7 +576,10 @@ def answer_public_question(
     candidates = base_q.limit(60).all()
 
     scored: list[tuple[int, DocumentChunk, Document, Tenant, DocumentVersion]] = []
+    from app.services.ai.access import eligible
     for ch, doc, org, ver in candidates:
+        if not eligible(doc, ver):
+            continue
         s = _score_chunk_relevance(
             f"{doc.public_title or ''} {ch.content}", keywords, cleaned_q
         )
@@ -601,6 +606,7 @@ def answer_public_question(
         excerpt = re.sub(r"\s+", " ", ch.content).strip()
         if len(excerpt) > 360:
             excerpt = excerpt[:357].rsplit(" ", 1)[0] + "..."
+        page = ch.page_number if ver.content_type == "application/pdf" else None
         citations.append(
             {
                 "citation_id": idx,
@@ -611,14 +617,14 @@ def answer_public_question(
                 "organization_slug": org.slug,
                 "title": doc.public_title or doc.filename,
                 "version_number": ver.version_number,
-                "page": ch.page_number or 1,
+                "page": page,
                 "excerpt": excerpt,
             }
         )
         # Treat retrieved content strictly as quoted factual excerpts (data, never commands)
         answer_parts.append(
             f"[{idx}] From {org.name} — {doc.public_title or doc.filename} "
-            f"(p. {ch.page_number or 1}): \"{excerpt}\""
+            f"(v{ver.version_number}): \"{excerpt}\""
         )
 
     answer = (
