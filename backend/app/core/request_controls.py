@@ -33,8 +33,13 @@ class RequestControls:
 
         if settings.app_env == "production" and scope["scheme"] != "https":
             return await reject(400, "HTTPS required.")
+        ai = path.startswith("/api/ai/") and scope["method"] in ("POST","PATCH")
+        if ai:
+            length = request.headers.get("content-length", "")
+            if not length.isdecimal() or int(length) > 8192:
+                return await reject(413, "Assistant request too large.")
         if (
-            post
+            ai or post
             and path.endswith(("/issue", "/verify", "/reports"))
             or upload
             or (scope["method"] in ("POST","PUT","DELETE") and "/exchange/" in path)
@@ -46,7 +51,7 @@ class RequestControls:
                 if upload
                 else "challenge"
                 if path.endswith(("/issue", "/verify", "/reports"))
-                else "exchange" if "/exchange/" in path else path,
+                else "ai" if ai else "exchange" if "/exchange/" in path else path,
             )
             now = monotonic()
             start, count = self.clients.get(key, (now, 0))
