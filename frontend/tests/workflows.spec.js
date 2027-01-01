@@ -75,11 +75,13 @@ test('public directory, registration, reset and mobile sign-in', async ({
   await responsive(page, 'directory')
   await page.setViewportSize({ width: 375, height: 800 })
   await button(page, 'Navigation').click()
-  await page.getByRole('link', { name: 'Library assistant' }).click()
-  await expect(
-    page.getByRole('heading', { name: 'Library assistant' }),
-  ).toBeVisible()
-  await responsive(page, 'assistant')
+  await expect(page.getByText('Library assistant')).toHaveCount(0)
+  await page.goto('/assistant')
+  await expect(page).toHaveURL(/\/explore$/)
+  await expect(page.getByRole('heading',{name:'Explore organizations'})).toBeVisible()
+  await page.goto('/organization/assistant')
+  await expect(page).toHaveURL(/\/explore$/)
+  await expect(page.getByRole('heading',{name:'Explore organizations'})).toBeVisible()
   await page.goto('/register')
   await page.locator('#register-name').fill('Test reader')
   await page
@@ -161,6 +163,7 @@ test('switch, invite, upload, preview, publish and revoke', async ({ page }) => 
   await expect(page.getByText('1 of 1 updated.')).toBeVisible()
   await button(page, 'Sign out').click()
   await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible()
+  await page.waitForURL(/\/(?:login)?$/)
   await login(page, 'member')
   await page.goto('/explore')
   await page.getByLabel('Search library').fill('Exchange QA')
