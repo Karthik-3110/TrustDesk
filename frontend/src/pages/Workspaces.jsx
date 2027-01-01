@@ -1,224 +1,153 @@
-import { SecurityOverview } from '../features/documents/SecurityReport'
-import { Stats } from '../features/exchange/Shared'
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { RegistrationLink } from './onboarding/Registration'
+import { Badge, date, base, Loading } from '../features/exchange/Shared'
+import { useState, useEffect } from 'react'
+import { Link, useLocation } from 'react-router-dom'
 import { useResource } from '../hooks/useResource'
 import { useOrganization } from '../hooks/useOrganization'
 import { PendingInvitationsSection } from '../components/common/PendingInvitationsSection'
 import api from '../services/api/axios'
 
-function Feedback({ resource }) {
-  return resource.loading ? (
-    <p role="status">Loading...</p>
-  ) : resource.error ? (
-    <p role="alert">{resource.error}</p>
-  ) : null
-}
-
 export function Personal() {
-  const { organizations, selectOrganization, pendingInvitations, error } =
-    useOrganization()
-  const feed = useResource('/api/me/feed'),
-    applications = useResource('/api/organization-requests/my')
+  const { error, loading } = useOrganization()
+  const { hash } = useLocation()
+  const [expanded, expand] = useState(false)
+  const all = expanded || hash === '#applications'
+  const feed = useResource('/api/me/feed')
+  const applications = useResource('/api/organization-requests/my')
+  const exchange = useResource(base + '/stats')
+  const data = exchange.data
+  const stats = data?.stats
+  useEffect(() => {
+    if (
+      !loading &&
+      !applications.loading &&
+      !feed.loading &&
+      !exchange.loading &&
+      ['#applications', '#invitations'].includes(hash)
+    )
+      document.getElementById(hash.slice(1))?.scrollIntoView()
+  }, [loading, applications.loading, feed.loading, exchange.loading, hash])
+
   return (
     <section className="page stack">
       <div className="spread">
-        <div>
-          <p className="kicker">Personal workspace</p>
-          <h1>Overview</h1>
+        <h1>Overview</h1>
+        <div className="actions">
+          <Link className="btn" to="/explore">
+            Explore organizations
+          </Link>
+          <Link className="btn primary" to="/personal/requests/available">
+            Find requests
+          </Link>
         </div>
-        <Link className="btn primary" to="/requests/new">
-          Apply for an organization
-        </Link>
       </div>
       {error && <p role="alert">{error}</p>}
-      <Stats />
-      <div className="grid sm:grid-cols-2 gap-4">
+      <Loading resource={exchange} />
+      {stats?.correction_requested > 0 && (
+        <Link
+          className="panel link"
+          to="/my-submissions?status=CORRECTION_REQUESTED"
+        >
+          Replace documents in {stats.correction_requested} application(s) →
+        </Link>
+      )}
+      {stats?.invited > 0 && (
+        <Link className="link" to="/personal/requests/invited">
+          View private request invitations ({stats.invited})
+        </Link>
+      )}
+      {data && (
         <div className="panel stack">
-          <h2>My organizations</h2>
-          {!organizations.length && (
-            <Link to="/explore" className="link">
-              Explore verified organizations
+          <div className="spread">
+            <h2>My applications</h2>
+            <Link className="link" to="/my-submissions">
+              View my submissions
             </Link>
+          </div>
+          {!data.recent.length && (
+            <p>
+              Find a request to start your first application. Your progress and
+              feedback will appear here.
+            </p>
           )}
-          {organizations.map((o) => (
+          {data.recent.map((item) => (
             <Link
-              className="spread border-b border-line pb-3"
-              key={o.organization_id}
-              to="/organization"
-              onClick={() => selectOrganization(o.organization_id)}
+              className="spread border-t border-line pt-3"
+              to={item.to}
+              key={item.to}
             >
-              <strong>{o.name}</strong>
-              <small>
-                {o.organization_id} / {o.role}
-              </small>
+              <strong>{item.title}</strong>
+              <Badge value={item.status} />
             </Link>
           ))}
-        </div>
-        <div className="panel stack">
-          <h2>Applications</h2>
-          <Feedback resource={applications} />
-          {applications.data?.length === 0 && <p>No applications yet.</p>}
-          {applications.data?.map((r) => (
-            <Link key={r.id} to={'/requests/' + r.id} className="spread">
-              <span>{r.organization_name}</span>
-              <small className="text-brand capitalize">
-                {(r.stage === 'legacy' ? r.status : r.stage).replaceAll(
-                  '_',
-                  ' ',
-                )}
-              </small>
-            </Link>
-          ))}
-        </div>
-      </div>
-      <div className="panel stack">
-        <h2>Invitations ({pendingInvitations.length})</h2>
-        {pendingInvitations.length ? (
-          <PendingInvitationsSection />
-        ) : (
-          <p>No pending invitations.</p>
-        )}
-      </div>
-      <Feedback resource={feed} />
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="panel stack">
-          <h2>Recently read</h2>
-          {feed.data?.recent.length === 0 && (
-            <Link to="/explore" className="link">
-              Browse the public library
-            </Link>
+          {data.deadlines?.length > 0 && (
+            <>
+              <h2>Upcoming deadlines</h2>
+              {data.deadlines.map((item) => (
+                <Link className="spread" key={item.to} to={item.to}>
+                  <span>
+                    {item.status === 'DRAFT'
+                      ? 'Continue'
+                      : 'Replace documents for'}{' '}
+                    {item.title}
+                  </span>
+                  <small>{date(item.at)}</small>
+                </Link>
+              ))}
+            </>
           )}
-          {feed.data?.recent.map((d) => (
-            <Link key={d.id} to={'/explore/documents/' + d.id}>
-              {d.public_title}
-            </Link>
-          ))}
         </div>
-        <div className="panel stack">
-          <h2>Notifications</h2>
-          {feed.data?.notifications.length === 0 && <p>No new activity.</p>}
-          {feed.data?.notifications.map((n, i) => (
-            <div className="break-words" key={i}>
-              <small>{new Date(n.at).toLocaleString()}</small>
-              <p>{n.message}</p>
+      )}
+      <PendingInvitationsSection compact={hash !== '#invitations'} />
+      <Loading resource={feed} />
+      {feed.data && (
+        <section className="stack">
+          <h2>Recent activity</h2>
+          {!feed.data.notifications.length && !feed.data.recent.length && (
+            <p className="text-muted">No recent activity.</p>
+          )}
+          {feed.data.notifications.slice(0, 3).map((n, i) => (
+            <div className="spread" key={i}>
+              {n.message}
+              <small>{date(n.at)}</small>
             </div>
           ))}
-        </div>
-      </div>
-    </section>
-  )
-}
-
-export function Overview({ org }) {
-  const base = '/api/organizations/' + org.organization_id
-  const stats = useResource(base + '/overview')
-  const [page, setPage] = useState(1),
-    [open, toggle] = useState(false),
-    [error, setError] = useState('')
-  const logs = useResource(open ? base + '/audit?page=' + page : null)
-  const data = stats.data
-  return (
-    <section className="panel stack">
-      <div className="spread">
-        <h2>Organization verification</h2>
-        <strong className="text-brand capitalize">
-          {(data?.verification || org.verification).replaceAll('_', ' ')}
-        </strong>
-      </div>
-      {(org.permissions.includes('requests.read') ||
-        org.permissions.includes('submissions.read')) && <Stats org={org} />}
-      {org.role === 'owner' ? (
-        <Link
-          className="link"
-          to={'/requests/new?organization=' + org.organization_id}
-        >
-          Apply for verification or update identity
-        </Link>
-      ) : (
-        <button
-          className="btn"
-          onClick={async () => {
-            if (confirm('Leave ' + org.name + '?'))
-              try {
-                await api.post(base + '/leave')
-                location.assign('/personal')
-              } catch (e) {
-                setError(e.message)
-              }
-          }}
-        >
-          Leave organization
-        </button>
-      )}
-      {error && <p role="alert">{error}</p>}
-      <Feedback resource={stats} />
-      {data && (
-        <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {Object.entries({
-              members: org.member_count,
-              published: data.published,
-              internal: data.internal,
-              'pending reviews': data.pending,
-            }).map(([k, v]) => (
-              <div className="rounded-md bg-soft p-3" key={k}>
-                <small className="capitalize">{k}</small>
-                <h2>{v}</h2>
-              </div>
-            ))}
-          </div>
-          <h2>Sentinel security</h2>
-          {org.permissions.includes('sentinel.read') && (
-            <SecurityOverview key={org.organization_id} org={org} />
-          )}
-          <p>
-            {Object.entries(data.screening)
-              .map(([k, v]) => k.replaceAll('_', ' ') + ' ' + v)
-              .join(' / ') || 'No files screened.'}
-          </p>
-          <details>
-            <summary>Recent activity</summary>
-            {data.activity.map((e, i) => (
-              <p key={i}>
-                {new Date(e.at).toLocaleString()} / {e.action}
-              </p>
-            ))}
-          </details>
-        </>
-      )}
-      {org.permissions.includes('audit.read') && (
-        <button className="btn" onClick={() => toggle(!open)}>
-          {open ? 'Hide' : 'View'} audit log
-        </button>
-      )}
-      {open && (
-        <>
-          <Feedback resource={logs} />
-          {logs.data?.map((e, i) => (
-            <p className="break-words" key={i}>
-              {new Date(e.at).toLocaleString()} / {e.actor} / {e.action} /{' '}
-              {e.resource}
-            </p>
+          {feed.data.recent.slice(0, 3).map((d) => (
+            <Link className="link" key={d.id} to={'/explore/documents/' + d.id}>
+              Recently read · {d.public_title}
+            </Link>
           ))}
-          <div className="tools">
-            <button
-              className="btn"
-              disabled={page === 1}
-              onClick={() => setPage(page - 1)}
-            >
-              Previous
-            </button>
-            <button
-              className="btn"
-              disabled={logs.data?.length !== 50}
-              onClick={() => setPage(page + 1)}
-            >
-              Next
-            </button>
-          </div>
-        </>
+        </section>
       )}
+      <section id="applications" className="panel stack">
+        <div className="spread">
+          <h2>Organization applications</h2>
+          <RegistrationLink />
+        </div>
+        <Loading resource={applications} />
+        {applications.data?.slice(0, all ? undefined : 3).map((r) => (
+          <Link key={r.id} className="spread" to={'/requests/' + r.id}>
+            <div>
+              <strong>{r.organization_name}</strong>
+              <small className="block">
+                {r.organization_type} · {r.official_email} ·{' '}
+                {new Date(r.submitted_at).toLocaleDateString()}{' '}
+                {r.approved_organization_id}
+              </small>
+            </div>
+            <Badge value={r.stage === 'legacy' ? r.status : r.stage} />
+          </Link>
+        ))}
+        {applications.data?.length > 3 && hash !== '#applications' && (
+          <button
+            className="link text-left"
+            aria-expanded={expanded}
+            onClick={() => expand(!expanded)}
+          >
+            {expanded ? 'Show fewer' : 'View all organization applications'}
+          </button>
+        )}
+      </section>
     </section>
   )
 }
