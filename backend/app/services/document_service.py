@@ -44,8 +44,10 @@ def get_tenant_document(db, *, access, document_id):
     return doc
 
 
-def list_tenant_documents(db, access, section, q, order, page, size):
+def list_tenant_documents(db, access, section, q, order, page, size, category_id=None):
     query = visible_documents(db, access).filter(Document.archived == (section == "archived"))
+    if category_id is not None:
+        query = query.filter(Document.category_id == category_id)
     if section == "external":
         query = query.filter(Document.origin == "external")
     elif section == "review":
