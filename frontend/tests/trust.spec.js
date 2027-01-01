@@ -82,3 +82,91 @@ test('personal dashboard saves and resumes a draft', async ({ page }) => {
     page.getByRole('button', { name: 'Send 4-digit code' }),
   ).toBeVisible()
 })
+
+test('registration pause reaches open forms and survives dashboard refresh', async ({
+  page,
+  context,
+}) => {
+  test.skip(
+    process.env.APP_ENV !== 'test' ||
+      process.env.FIREBASE_AUTH_EMULATOR_HOST !== '127.0.0.1:19099' ||
+      !process.env.TD_TEST_ADMIN_PASSWORD ||
+      !process.env.TD_TEST_PASSWORD,
+  )
+  const admin = await context.newPage()
+  admin.on('dialog', (dialog) => dialog.accept())
+  const checkbox = admin.getByLabel('Accept new organization requests')
+  async function unlock() {
+    await admin.locator('#sa-password').fill(process.env.TD_TEST_ADMIN_PASSWORD)
+    await admin.getByText('Unlock Dashboard').click()
+    await admin.getByRole('button', { name: 'Platform settings' }).click()
+    await expect(checkbox).toBeVisible()
+  }
+  async function change(enabled) {
+    const response = admin.waitForResponse(
+      (r) =>
+        r.request().method() === 'PATCH' &&
+        new URL(r.url()).pathname === '/api/admin/settings',
+    )
+    await checkbox.click()
+    const result = await response
+    expect(new URL(result.url()).searchParams.get('accept_requests')).toBe(
+      String(enabled),
+    )
+    expect(await result.json()).toEqual({ accept_requests: enabled })
+    await expect(checkbox).toBeChecked({ checked: enabled })
+    await expect(admin.getByText('Platform settings updated.')).toBeVisible()
+  }
+  await page.goto('/login')
+  await page.locator('#login-email').fill('admin@example.test')
+  await page.locator('#login-password').fill(process.env.TD_TEST_PASSWORD)
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click()
+  await page.getByRole('link', { name: 'Apply for an organization' }).click()
+  const title = 'Pause test ' + Date.now()
+  const display = page.getByLabel(/display name/i)
+  await display.fill(title)
+  await page.getByRole('button', { name: 'Save draft' }).click()
+  await expect(page).toHaveURL(/requests\/[a-f0-9-]+$/)
+  const draft = page.url()
+  await expect(display).toHaveValue(title)
+  await admin.goto('/superadmin')
+  await unlock()
+  await expect(checkbox).toBeChecked()
+  const paused = page.getByText(
+    /Organization registrations are temporarily paused/,
+  )
+  try {
+    await change(false)
+    await expect(paused).toBeVisible({ timeout: 5000 })
+    await expect(display).toHaveCount(0)
+    await expect(page.getByText(title, { exact: true })).toBeVisible()
+    await admin.reload()
+    await unlock()
+    await expect(checkbox).not.toBeChecked()
+    await page.goto('/requests/new')
+    await expect(paused).toBeVisible()
+    await expect(display).toHaveCount(0)
+    await page.getByRole('link', { name: 'Back to dashboard' }).click()
+    await expect(
+      page.getByRole('button', { name: 'Apply for an organization' }),
+    ).toBeDisabled()
+    await page
+      .getByLabel('Switch workspace')
+      .selectOption({ label: 'Library QA' })
+    await expect(page.locator('h1')).toHaveText('Library QA')
+    await expect(
+      page.getByRole('button', {
+        name: 'Apply for verification or update identity',
+      }),
+    ).toBeDisabled()
+    await page.getByRole('link', { name: 'Create request' }).click()
+    await expect(page.getByLabel('Request title')).toBeVisible()
+    await page.goto(draft)
+    await expect(paused).toBeVisible()
+  } finally {
+    if (!(await checkbox.isChecked())) await change(true)
+  }
+  await expect(display).toHaveValue(title)
+  await page.goto('/requests/new')
+  await expect(display).toBeVisible()
+})
