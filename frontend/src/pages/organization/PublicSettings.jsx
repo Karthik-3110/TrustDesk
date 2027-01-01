@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { RegistrationLink } from '../onboarding/Registration'
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Globe2, Lock, ShieldAlert, CheckCircle2 } from 'lucide-react'
 import { useOrganization } from '../../hooks/useOrganization'
@@ -12,36 +13,51 @@ import {
 } from '../../utils/validation'
 
 export function PublicSettings() {
-  const { activeOrganization: org, refreshOrganizations } = useOrganization()
+  const {
+    activeOrganization: org,
+    refreshOrganizations,
+    updateOrganization,
+  } = useOrganization()
+  const [renaming, rename] = useState(false)
+  const [name, setName] = useState(org.name)
+  const [nameMessage, notify] = useState('')
   const [revision, bump] = useState(0)
   const state = useResource(
     '/api/organizations/' + org.organization_id + '/public-profile',
     revision,
   )
-  const [form, setForm] = useState(null)
+  const [saved, setSaved] = useState(null)
+  const profile = saved || state.data
+  const [draft, setForm] = useState(null)
   const [fieldErrors, setFieldErrors] = useState({})
   const [msg, setMsg] = useState('')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
-    if (state.data) {
-      setForm({
-        slug: state.data.slug || '',
-        description: state.data.description || '',
-        industry: state.data.industry || '',
-        website: state.data.website || '',
-        logo_url: state.data.logo_url || '',
-        public_contact_email: state.data.public_contact_email || '',
-        public_contact_enabled: Boolean(state.data.public_contact_enabled),
-        public_discoverable: Boolean(state.data.public_discoverable),
-        allow_anonymous_reading: Boolean(state.data.allow_anonymous_reading),
-      })
-    }
-  }, [state.data])
+  const form =
+    draft ||
+    (profile && {
+      ...profile,
+      ...Object.fromEntries(
+        [
+          'slug',
+          'description',
+          'industry',
+          'website',
+          'logo_url',
+          'public_contact_email',
+        ].map((k) => [k, profile[k] || '']),
+      ),
+    })
 
   function setField(key, value) {
-    setForm((prev) => ({ ...prev, [key]: value }))
+    setForm({
+      ...form,
+      [key]: value,
+      ...(key === 'public_discoverable' && !value
+        ? { allow_anonymous_reading: false }
+        : {}),
+    })
     setFieldErrors((prev) => {
       if (!prev[key]) return prev
       const next = { ...prev }
@@ -52,19 +68,23 @@ export function PublicSettings() {
 
   async function submit(e) {
     e.preventDefault()
-    if (!form) return
+    if (!form || saving) return
     const nextErrors = {}
 
     if (!form.slug.trim()) {
       nextErrors.slug = 'Enter a public address slug.'
     }
+    if (form.public_contact_enabled && !form.public_contact_email.trim())
+      nextErrors.public_contact_email =
+        'Enter an email or turn off public contact.'
     const webCheck = normalizeWebsiteUrl(form.website)
     if (!webCheck.valid) {
       nextErrors.website = webCheck.error
     }
     const logoCheck = normalizeWebsiteUrl(form.logo_url)
     if (!logoCheck.valid) {
-      nextErrors.logo_url = 'Enter a valid logo URL, for example https://example.com/logo.png.'
+      nextErrors.logo_url =
+        'Enter a valid logo URL, for example https://example.com/logo.png.'
     }
     if (
       form.public_contact_email.trim() &&
@@ -81,7 +101,7 @@ export function PublicSettings() {
       return
     }
 
-    const wasPublic = Boolean(state.data?.public_discoverable)
+    const wasPublic = Boolean(profile?.public_discoverable)
     if (wasPublic && !form.public_discoverable) {
       if (
         !window.confirm(
@@ -109,7 +129,9 @@ export function PublicSettings() {
       public_contact_email: form.public_contact_email.trim(),
       public_contact_enabled: Boolean(form.public_contact_enabled),
       public_discoverable: Boolean(form.public_discoverable),
-      allow_anonymous_reading: Boolean(form.allow_anonymous_reading),
+      allow_anonymous_reading: Boolean(
+        form.public_discoverable && form.allow_anonymous_reading,
+      ),
     }
 
     setSaving(true)
@@ -121,20 +143,10 @@ export function PublicSettings() {
         org.organization_id,
         payload,
       )
-      setForm({
-        slug: updated.slug || '',
-        description: updated.description || '',
-        industry: updated.industry || '',
-        website: updated.website || '',
-        logo_url: updated.logo_url || '',
-        public_contact_email: updated.public_contact_email || '',
-        public_contact_enabled: Boolean(updated.public_contact_enabled),
-        public_discoverable: Boolean(updated.public_discoverable),
-        allow_anonymous_reading: Boolean(updated.allow_anonymous_reading),
-      })
-      bump((n) => n + 1)
+      setSaved(updated)
+      setForm(null)
       await refreshOrganizations()
-      setMsg('Visibility & discovery settings saved.')
+      setMsg('Settings saved.')
     } catch (err) {
       const mapped = extractFieldErrors(err)
       setFieldErrors(mapped.fieldErrors)
@@ -152,9 +164,9 @@ export function PublicSettings() {
       ? 'border-red-500 focus:border-red-500 focus:ring-1 focus:ring-red-500'
       : 'border-line focus:border-teal-500')
 
-  const verification = state.data?.verification
-  const portalEligible = state.data?.portal_eligible
-  const blockers = state.data?.portal_blockers || []
+  const verification = profile?.verification
+  const portalEligible = profile?.portal_eligible
+  const blockers = profile?.portal_blockers || []
 
   return (
     <section className="page stack" style={{ maxWidth: 840 }}>
@@ -162,24 +174,77 @@ export function PublicSettings() {
         ← {org.name}
       </Link>
       <div>
-        <h1>Visibility &amp; Discovery</h1>
+        <h1>Settings</h1>
         <p className="muted text-sm">
           Control whether your organization appears in the public directory and
-          manage its public profile metadata.
+          choose who can read published documents.
         </p>
       </div>
+      <section className="panel stack">
+        <h2>General</h2>
+        {org.role === 'owner' ? (
+          <form
+            className="stack"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              if (renaming) return
+              if (
+                !window.confirm(
+                  'Rename the organization? Identity changes require reverification.',
+                )
+              )
+                return
+              rename(true)
+              try {
+                await updateOrganization(org.organization_id, {
+                  name: name.trim(),
+                })
+                setSaved(null)
+                bump((n) => n + 1)
+                notify('Name saved. Identity changes require reverification.')
+              } catch (err) {
+                notify(err.message)
+              } finally {
+                rename(false)
+              }
+            }}
+          >
+            <label className="field">
+              Organization name
+              <input
+                required
+                minLength={2}
+                maxLength={150}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+            {name.trim() !== org.name && (
+              <button className="btn" disabled={renaming || saving}>
+                Save name
+              </button>
+            )}
+            {nameMessage && <p role="status">{nameMessage}</p>}
+          </form>
+        ) : (
+          <strong>{org.name}</strong>
+        )}
+        <p>
+          {org.organization_type} · {org.official_email}
+        </p>
+      </section>
       <Feedback state={state} />
-      {state.data && form && (
+      {profile && form && (
         <form onSubmit={submit} className="panel stack" noValidate>
-          {/* Separate Status Indicators */}
+          <h2>Visibility and permissions</h2>
           <div className="flex flex-wrap gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-soft px-3 py-1">
-              {state.data.status === 'active' ? (
+              {profile.status === 'active' ? (
                 <CheckCircle2 className="h-3.5 w-3.5 text-success" />
               ) : (
                 <ShieldAlert className="h-3.5 w-3.5 text-danger" />
               )}
-              Status: <strong className="capitalize">{state.data.status}</strong>
+              Status: <strong className="capitalize">{profile.status}</strong>
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-soft px-3 py-1">
               {verification === 'verified' ? (
@@ -195,7 +260,9 @@ export function PublicSettings() {
             <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-soft px-3 py-1">
               Visibility:{' '}
               <strong>
-                {form.public_discoverable ? 'Public Organization' : 'Private Organization'}
+                {form.public_discoverable
+                  ? 'Public Organization'
+                  : 'Private Organization'}
               </strong>
             </span>
           </div>
@@ -209,18 +276,17 @@ export function PublicSettings() {
               {blockers.map((b) => (
                 <p key={b.code}>• {b.message}</p>
               ))}
-              {verification !== 'verified' && (
-                <Link
+              {org.role === 'owner' && verification !== 'verified' && (
+                <RegistrationLink
                   className="underline font-medium inline-block mt-1"
                   to={'/requests/new?organization=' + org.organization_id}
                 >
                   Start organization reverification →
-                </Link>
+                </RegistrationLink>
               )}
             </div>
           )}
 
-          {/* Authoritative Organization Visibility Selector */}
           <div className="space-y-2">
             <span className="text-sm font-medium text-ink">
               Organization Visibility
@@ -283,6 +349,15 @@ export function PublicSettings() {
             </div>
           </div>
 
+          <h2 id="public-profile">Public profile</h2>
+          {portalEligible && (
+            <Link
+              className="link"
+              to={'/explore/organizations/' + profile.slug}
+            >
+              View published profile
+            </Link>
+          )}
           <div className="columns">
             {[
               { name: 'slug', label: 'Public address', required: true },
@@ -350,12 +425,15 @@ export function PublicSettings() {
               <input
                 name="allow_anonymous_reading"
                 type="checkbox"
-                checked={form.allow_anonymous_reading}
+                disabled={!form.public_discoverable}
+                checked={
+                  form.public_discoverable && form.allow_anonymous_reading
+                }
                 onChange={(e) =>
                   setField('allow_anonymous_reading', e.target.checked)
                 }
               />
-              Allow reading without sign-in where permitted
+              Allow reading without sign-in for public documents that permit it
             </label>
           </div>
 
@@ -370,7 +448,7 @@ export function PublicSettings() {
             </p>
           )}
           <div className="actions">
-            <button className="btn primary" disabled={saving}>
+            <button className="btn primary" disabled={renaming || saving}>
               {saving ? 'Saving…' : 'Save settings'}
             </button>
           </div>
