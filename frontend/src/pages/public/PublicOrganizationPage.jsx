@@ -61,7 +61,7 @@ function Profile({slug}) {
     setError('')
     try {
       const [profile, docPage] = await Promise.all([
-        fetchPublicOrganizationProfile(slug, controller.signal),
+        org || fetchPublicOrganizationProfile(slug, controller.signal),
         fetchPublicOrganizationDocuments(
           slug,
           {
@@ -186,7 +186,7 @@ function Profile({slug}) {
       </p>
       <div className="actions">{['Overview','Public Documents','Open Requests','Ask AI'].map(x=><button key={x} className={'btn '+(x===tab?'primary':'')} onClick={()=>choose(x)}>{x}{x==='Open Requests'&&requests.data?' ('+requests.data.total+')':''}</button>)}</div>
       {tab==='Ask AI'&&<Suspense fallback={<p role="status">Opening chat...</p>}><Assistant profile={org} requests={requests.data?.total} latest={docs[0]} /></Suspense>}
-      {tab==='Open Requests'&&<Directory slug={slug}/>}
+      {tab==='Open Requests'&&<Directory slug={slug} initial={requests}/>}
       <div className="space-y-4" hidden={tab!=='Overview'}>
       {isAuthenticated && <Report slug={slug} />}
       {!organizations.some((o) => o.organization_id === org.organization_id) &&
