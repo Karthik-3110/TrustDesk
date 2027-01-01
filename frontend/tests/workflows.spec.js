@@ -29,11 +29,14 @@ async function login(page, role) {
   await button(page, 'Sign In').click()
   await expect(page).toHaveURL(/personal$/)
   if (role === 'admin')
-    await page.getByLabel('Switch organization').selectOption({ label: 'Library QA' })
+    await page
+      .getByLabel('Switch workspace')
+      .selectOption({ label: 'Library QA' })
 }
 
 test.skip(
-  process.env.APP_ENV !== 'test' || !password ||
+  process.env.APP_ENV !== 'test' ||
+    !password ||
     process.env.FIREBASE_AUTH_EMULATOR_HOST !== '127.0.0.1:19099',
   'Requires local Firebase fixtures',
 )
@@ -44,7 +47,11 @@ test.beforeEach(async ({ page }) => {
   page.on('dialog', (dialog) => dialog.accept())
   page.on('pageerror', (error) => failures.push(error.message))
   page.on('response', (res) => {
-    if (rejectedUploads && res.status() === 415 && res.url().endsWith('/documents/upload')) {
+    if (
+      rejectedUploads &&
+      res.status() === 415 &&
+      res.url().endsWith('/documents/upload')
+    ) {
       rejectedUploads.push(res.status())
       return
     }
@@ -59,8 +66,12 @@ test.beforeEach(async ({ page }) => {
       failures.push('Network ' + new URL(req.url()).pathname)
   })
   page.on('console', (msg) => {
-    if (rejectedUploads && msg.text().includes('415 (Unsupported Media Type)') &&
-        msg.location().url.endsWith('/documents/upload')) return
+    if (
+      rejectedUploads &&
+      msg.text().includes('415 (Unsupported Media Type)') &&
+      msg.location().url.endsWith('/documents/upload')
+    )
+      return
     if (msg.type() === 'error' && !msg.text().includes('404'))
       failures.push(msg.text().slice(0, 120))
   })
@@ -78,10 +89,14 @@ test('public directory, registration, reset and mobile sign-in', async ({
   await expect(page.getByText('Library assistant')).toHaveCount(0)
   await page.goto('/assistant')
   await expect(page).toHaveURL(/\/explore$/)
-  await expect(page.getByRole('heading',{name:'Explore organizations'})).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Explore organizations' }),
+  ).toBeVisible()
   await page.goto('/organization/assistant')
   await expect(page).toHaveURL(/\/explore$/)
-  await expect(page.getByRole('heading',{name:'Explore organizations'})).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Explore organizations' }),
+  ).toBeVisible()
   await page.goto('/register')
   await page.locator('#register-name').fill('Test reader')
   await page
@@ -115,9 +130,12 @@ test('ordinary membership does not grant platform access', async ({ page }) => {
   await responsive(page, 'request')
 })
 
-test('switch, invite, upload, preview, publish and revoke', async ({ page }) => {
+test('switch, invite, upload, preview, publish and revoke', async ({
+  page,
+}) => {
   await login(page, 'admin')
-  await page.getByRole('link', { name: 'Members', exact: true }).click()
+  await page.getByRole('link', { name: 'Team', exact: true }).click()
+  await button(page, 'Invite member').click()
   await page
     .getByPlaceholder('registered.user@organization.com')
     .fill('member@example.test')
@@ -125,7 +143,7 @@ test('switch, invite, upload, preview, publish and revoke', async ({ page }) => 
   await expect(page.getByText(/In-app invitation sent/)).toBeVisible()
   await responsive(page, 'members')
   await page.getByRole('link', { name: 'Documents', exact: true }).click()
-  await button(page, 'Upload files').click()
+  await button(page, 'Upload document').click()
   const files = page.getByLabel('Choose files')
   await files.setInputFiles(
     ['policy', 'internal', 'cancel'].map((n) =>
@@ -139,7 +157,9 @@ test('switch, invite, upload, preview, publish and revoke', async ({ page }) => 
   await page.getByLabel('Allow downloads').check()
   await responsive(page, 'queue')
   await button(page, 'Upload 2 files').click()
-  await expect(page.getByText(/Published successfully 1 · Internal 1/)).toBeVisible({
+  await expect(
+    page.getByText(/Published successfully 1 · Internal 1/),
+  ).toBeVisible({
     timeout: 60000,
   })
   await button(page, 'Hide queue').click()
@@ -161,8 +181,11 @@ test('switch, invite, upload, preview, publish and revoke', async ({ page }) => 
   await button(page, 'View').click()
   await button(page, 'Unpublish').click()
   await expect(page.getByText('1 of 1 updated.')).toBeVisible()
+  await button(page, 'Account menu').click()
   await button(page, 'Sign out').click()
-  await expect(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible()
+  await expect(
+    page.getByRole('link', { name: 'Sign in', exact: true }),
+  ).toBeVisible()
   await page.waitForURL(/\/(?:login)?$/)
   await login(page, 'member')
   await page.goto('/explore')
@@ -185,7 +208,7 @@ test('switch, invite, upload, preview, publish and revoke', async ({ page }) => 
   await responsive(page, 'profile')
   await page.goto('/outsider')
   await expect(
-    page.getByText('My submissions', { exact: true }).last(),
+    page.getByRole('heading', { name: 'Direct uploads' }),
   ).toBeVisible()
   await responsive(page, 'submissions')
 })
@@ -193,7 +216,7 @@ test('switch, invite, upload, preview, publish and revoke', async ({ page }) => 
 test('retry, duplicate detection and queued cancellation', async ({ page }) => {
   await login(page, 'admin')
   await page.getByRole('link', { name: 'Documents', exact: true }).click()
-  await button(page, 'Upload files').click()
+  await button(page, 'Upload document').click()
   const input = page.getByLabel('Choose files')
   const file = (name) => join(process.env.TD_FIXTURES, name + '.pdf')
   await input.setInputFiles(file('policy'))
@@ -223,14 +246,119 @@ test('retry, duplicate detection and queued cancellation', async ({ page }) => {
   })
   await button(page, 'Upload 1 file').click()
   await button(page, 'Retry').click()
-  await expect(page.getByText('Internal 2 \u00b7 Request failed 1')).toBeVisible()
+  await expect(
+    page.getByText('Internal 2 \u00b7 Request failed 1'),
+  ).toBeVisible()
   await expect(page.getByText(/Invalid or damaged document/)).toBeVisible()
   expect(rejectedUploads).toEqual([415, 415])
   await button(page, 'Hide queue').click()
   await button(page, 'Security review').click()
-  await expect(page.getByRole('heading', { name: 'No documents here yet' })).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'No documents here yet' }),
+  ).toBeVisible()
   await expect(page.locator('.doc-grid:not(.list-head)')).toHaveCount(0)
-  await page.getByRole('link', { name: 'Public settings' }).click()
+  await page.getByRole('link', { name: 'Settings' }).click()
   await expect(page.getByText('Public address')).toBeVisible()
   await responsive(page, 'settings')
+  await page.getByLabel('Industry').fill('Higher education')
+  await button(page, 'Save settings').click()
+  await expect(page.getByText('Settings saved.')).toBeVisible()
+  await page.reload()
+  await expect(page.getByLabel('Industry')).toHaveValue('Higher education')
+})
+
+test('workspace URLs, permissions, keyboard menus and mobile drawer', async ({
+  page,
+}) => {
+  await login(page, 'admin')
+  const picker = page.getByLabel('Switch workspace')
+  const links = page.locator('#workspace-menu a')
+  await expect(links).toHaveText([
+    'Dashboard',
+    'Documents',
+    'Requests',
+    'Submissions',
+    'Team',
+    'Settings',
+  ])
+  await expect(page.locator('h1')).toHaveText('Library QA')
+  const library = page.url()
+  await picker.selectOption({ label: 'Exchange QA' })
+  await expect(page.locator('h1')).toHaveText('Exchange QA')
+  await page.reload()
+  await expect(page.locator('h1')).toHaveText('Exchange QA')
+  await page.goBack()
+  await expect(page).toHaveURL(library)
+  await expect(page.locator('h1')).toHaveText('Library QA')
+  await button(page, 'Collapse sidebar').click()
+  await button(page, 'Expand sidebar').click()
+  await page.goto('/organization/members')
+  await expect(page.locator('h1')).toHaveText('Team')
+  await page.getByRole('link', { name: 'Pending invitations' }).click()
+  await expect(page).toHaveURL(/team\/invitations\?org=/)
+  await page.goto('/organization/documents?org=unauthorized')
+  await expect(page.locator('h1')).toHaveText('Access restricted')
+  await page.goto('/requests')
+  await expect(page).toHaveURL(/personal#applications$/)
+  await expect(
+    page.getByRole('heading', { name: 'Organization applications' }),
+  ).toBeVisible()
+  await page.goto('/invited')
+  await expect(links).toHaveText([
+    'Overview',
+    'Explore',
+    'Requests',
+    'My Submissions',
+  ])
+  await expect(
+    page.getByRole('link', { name: 'Invited', exact: true }),
+  ).toHaveAttribute('aria-current', 'page')
+  await button(page, 'Account menu').press('Enter')
+  await expect(page.getByRole('link', { name: 'Profile' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(button(page, 'Sign out')).toBeHidden()
+  await page.getByRole('button', { name: /^Notifications/ }).click()
+  await page.getByRole('link', { name: 'View all notifications' }).click()
+  await expect(page.locator('h1')).toHaveText('Notifications')
+  await page
+    .locator('main')
+    .getByRole('button', { name: 'Mark all as read' })
+    .click()
+  await expect(
+    page.getByRole('button', { name: 'Notifications', exact: true }),
+  ).toBeVisible()
+  await page.setViewportSize({ width: 375, height: 740 })
+  await button(page, 'Navigation').click()
+  await expect(picker).toBeFocused()
+  await picker.selectOption({ label: 'Library QA' })
+  await expect(picker).toBeHidden()
+  await expect(page.locator('h1')).toHaveText('Library QA')
+  await responsive(page, 'dashboard')
+  await button(page, 'Account menu').click()
+  await button(page, 'Sign out').click()
+  await page.waitForURL(/\/login$/)
+  await page.goto(library)
+  await page.locator('#login-email').fill('admin@example.test')
+  await page.locator('#login-password').fill(password)
+  await button(page, 'Sign In').click()
+  await expect(page).toHaveURL(library)
+  await expect(page.locator('h1')).toHaveText('Library QA')
+})
+
+test('reviewers see document review tools without management controls', async ({
+  page,
+}) => {
+  await login(page, 'reviewer')
+  await page
+    .getByLabel('Switch workspace')
+    .selectOption({ label: 'Exchange QA' })
+  await expect(page.locator('#workspace-menu a')).toHaveText([
+    'Dashboard',
+    'Documents',
+    'Submissions',
+  ])
+  await page.goto('/organization/knowledge')
+  await expect(page.locator('h1')).toHaveText('Access restricted')
+  await page.goto('/organization/settings')
+  await expect(page.locator('h1')).toHaveText('Access restricted')
 })
