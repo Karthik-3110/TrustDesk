@@ -9,7 +9,7 @@ from test_ai import CHAT, STREAM, ask, seed
 from app.api import exchange
 from app.db.ai import Decision, Knowledge, Passage
 from app.db.database import SessionLocal
-from app.db.models import DocumentRequest, Submission, Tenant, User
+from app.db.models import DocumentRequest, Tenant, User
 from app.services.ai import index, models, providers
 
 TITLE = "Upload ur resume req"
@@ -125,14 +125,14 @@ def test_resolution_history_and_revocation(flow, workspace, monkeypatch):
         assert ask(api, b, guest, q)["selected"] == rid
     ambiguous = ask(api, b, guest, "Resume request deadline?")
     assert len(ambiguous["cards"]) == 2 and not ambiguous["selected"]
-    assert "deadline for Research" in ask(api, b, guest, f"R{other:03}")["answer"]
+    assert "deadline for **Research" in ask(api, b, guest, f"R{other:03}")["answer"]
     assert ask(api, b, guest, "Which docs are required?")["selected"] == other
     assert (
         ask(api, b, guest, "Deadline for upload your resume request")["selected"] == rid
     )
     with SessionLocal.begin() as db:
         db.get(DocumentRequest, rid).visibility = "PRIVATE"
-    history = c(CHAT + "/" + b["chat"], "guest")
+    history = c(CHAT + "/" + b["chat"] + "?org=" + b["org"], "guest")
     assert not history[-1]["sources"] and TITLE not in history[-1]["answer"]
     for p in providers.providers:
         p.generate.assert_not_awaited()
@@ -186,29 +186,12 @@ def test_personal_records_and_combined_evidence(flow, workspace):
     api, h, b, rid, due = setup(flow, workspace)
     sid = int(draft(c, f"/api/exchange/apply/{rid}").split("/")[-1])
     personal = {**b, "scope": "personal", "application": sid}
-    personal["chat"] = c(CHAT, "guest", personal)["id"]
-    with SessionLocal.begin() as db:
-        r = db.get(DocumentRequest, rid)
-        s = db.get(Submission, sid)
-        exchange.event(
-            db,
-            r,
-            s,
-            db.get(User, c.owner),
-            "feedback",
-            "Please include the final page.",
-        )
-    for q, expected in [
-        ("What is my application status?", "Draft"),
-        ("Which documents are missing?", "Resume"),
-        ("What feedback did I receive?", "final page"),
-    ]:
-        assert expected in ask(api, personal, h["guest"], q)["answer"]
+    assert api.post(CHAT, json=personal, headers=h["guest"]).status_code == 422
     assert (
         api.post(
             STREAM, json={**personal, "question": "status"}, headers=h["stranger"]
         ).status_code
-        == 404
+        == 422
     )
     did, pid = seed(
         workspace,
@@ -237,3 +220,83 @@ def test_personal_records_and_combined_evidence(flow, workspace):
         assert k.status == "QUEUED"
         assert index.work(k.id)
     assert ask(api, b, q="What is the minimum CGPA according to the policy?")["sources"]
+
+
+def test_two_public_organizations_and_followups(flow, workspace):
+    from app.db.ai import Chat
+    from app.db.models import Membership
+
+    c, path, body = flow
+    api, h, a, rid, due = setup(flow, workspace)
+    with SessionLocal.begin() as db:
+        t = Tenant(
+            name="Second office",
+            slug=f"second-office-{rid}",
+            organization_type="Education",
+            official_email=db.get(User, c.owner).email,
+            verification="verified",
+            status="active",
+            created_by_user_id=c.owner,
+            public_discoverable=True,
+            public_portal_enabled=True,
+        )
+        db.add(t)
+        db.flush()
+        db.add(
+            Membership(tenant_id=t.id, user_id=c.owner, role="owner", status="active")
+        )
+        b = {"org": t.organization_id, "scope": "public"}
+        old = Chat(tenant_id=c.tid, user_id=c.owner, scope="internal", title="Private")
+        db.add(old)
+        db.flush()
+        old_id = str(old.id)
+    assert api.get(CHAT + "/" + old_id, params=a, headers=h["owner"]).status_code == 404
+    publish(
+        c,
+        path.replace(a["org"], b["org"]),
+        {
+            **body,
+            "title": "Research intake",
+            "requirements": [{**body["requirements"][0], "name": "Proposal"}],
+            "deadline": (due + timedelta(days=5)).isoformat(),
+        },
+    )
+    seed(workspace, "Internship guidelines", "Internships run for six weeks.")
+    seed(workspace, "Staff only", "Private staff handbook.", False)
+    did, pid = seed(
+        workspace,
+        "Bhavesh resume",
+        "Bhavesh works in data science. Technical skills: Python and SQL. Certifications: Data analytics.",
+    )
+    _, other = seed(
+        (api, h, {"organization_id": b["org"]}),
+        "Travel policy",
+        "Travel claims require receipts.",
+    )
+    assert api.get("/api/ai/sources/" + str(other), params=a).status_code == 404
+    assert api.get("/api/ai/sources/" + str(pid), params=b).status_code == 404
+    assert "receipts" in ask(api, b, q="Explain the travel policy")["answer"]
+    assert "Proposal" in ask(api, b, q="What documents are required?")["answer"]
+    assert ask(api, b, q="Deadline?")["cards"][0]["deadline"] != due.isoformat()
+    cid = c(CHAT, "guest", a)["id"]
+    assert api.get(CHAT + "/" + cid, params=b, headers=h["guest"]).status_code == 404
+    assert api.get(CHAT, params=b, headers=h["guest"]).json() == []
+    a["chat"] = cid
+    intro = ask(api, a, h["guest"], "Tell me about Bhavesh.")
+    assert intro["sources"][0]["document"] == did
+    skills = ask(api, a, h["guest"], "What are his technical skills?")
+    assert "Python" in skills["answer"] and "Certifications" not in skills["answer"]
+    assert (
+        "analytics"
+        in ask(api, a, h["guest"], "What certifications does he have?")["answer"]
+    )
+    seed(workspace, "Another resume", "Programming skills include Java.")
+    ambiguous = ask(
+        api, {"org": a["org"], "scope": "public"}, q="Summarize this resume."
+    )
+    assert ambiguous["clarify"] and len(ambiguous["sources"]) == 2
+    with SessionLocal.begin() as db:
+        from app.db.models import Document
+
+        db.get(Document, did).visibility = "public_authenticated"
+    assert api.get("/api/ai/sources/" + str(pid), params=a).status_code == 404
