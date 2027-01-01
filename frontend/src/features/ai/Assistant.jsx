@@ -35,17 +35,36 @@ async function stream(body, signal, progress) {
     timeout: 100000,
   })
   const reader = data.pipeThrough(new TextDecoderStream()).getReader()
+  const cancel = () => void reader.cancel().catch(() => {})
+  signal.addEventListener('abort', cancel)
   let pending = ''
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) throw Error('Connection interrupted. Please retry.')
-    const parts = (pending + value).split('\n')
-    pending = parts.pop()
-    for (const line of parts) {
-      const event = JSON.parse(line)
-      if (event.error) throw Error(event.error)
-      if (event.progress) progress(event.progress)
-      if (event.result) return event.result
+  try {
+    while (!signal.aborted) {
+      const { value = '', done } = await reader.read()
+      const lines = (pending + value).split('\n')
+      pending = done ? '' : lines.pop()
+      if (pending.length > 2_000_000) break
+      for (const line of lines) {
+        if (!line.trim()) continue
+        const { progress: step, result, error } = JSON.parse(line)
+        if (error) throw new Error('Service unavailable', { cause: 'service' })
+        if (typeof step === 'string') progress(step)
+        if (result) {
+          if (result.question !== body.question || !result.answer?.trim() || !Array.isArray(result.sources))
+            throw new SyntaxError()
+          return result
+        }
+      }
+      if (done) break
+    }
+    throw new SyntaxError()
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    cancel()
+    try {
+      reader.releaseLock()
+    } catch {
+      // Stream may already be released or cancelling after abort
     }
   }
 }
@@ -104,7 +123,12 @@ function RequestCard({ item, choose }) {
 }
 
 function Response({ params, message: m, preview, notice, follow }) {
-  const grouped = Object.groupBy(m.sources, (source) => source.document)
+  const grouped = m.sources.reduce((acc, source) => {
+    const key = source.document
+    if (!acc[key]) acc[key] = []
+    acc[key].push(source)
+    return acc
+  }, {})
   const [feedback, vote] = useState(m.helpful)
   async function rate(helpful) {
     try {
@@ -323,13 +347,15 @@ export default function Assistant({ profile, requests, latest }) {
     [source, show] = useState(null),
     [page, move] = useState(1),
     [more, older] = useState(false)
-  const pending = useRef(),
+  const [sending, setSending] = useState('')
+  const retry = useRef(), pending = useRef(),
     end = useRef(),
     dialog = useRef(),
     previewRequest = useRef()
   useEffect(
     () => () => {
       pending.current?.abort()
+      pending.current = null
       previewRequest.current?.abort()
     },
     [],
@@ -339,6 +365,8 @@ export default function Assistant({ profile, requests, latest }) {
       end.current?.scrollIntoView({ block: 'nearest' })
   }, [messages, progress])
   async function select(id, changed = false, p = 1) {
+    if (pending.current) return
+    retry.current = null
     if (changed) {
       bump((n) => n + 1)
       if (id === chat) return
@@ -354,7 +382,6 @@ export default function Assistant({ profile, requests, latest }) {
     }
     fail('')
     notify('')
-    move(p)
     if (!id) return
     const ctrl = (pending.current = new AbortController())
     status('Opening conversation')
@@ -366,73 +393,118 @@ export default function Assistant({ profile, requests, latest }) {
         },
       )
       if (ctrl.signal.aborted) return
+      move(p)
       older(data.length === 20)
       setMessages((old) => (p === 1 ? data : [...data, ...old]))
     } catch (e) {
-      if (!ctrl.signal.aborted)
-        fail(errors[e.status] || 'Could not load messages. Please retry.')
+      if (pending.current !== ctrl) return
       if (p === 1) setChat(null)
+      if (!ctrl.signal.aborted) {
+        retry.current = { open: id, page: p }
+        fail(errors[e.status] || 'Could not load messages. Please retry.')
+      } else notify('Request cancelled.')
     } finally {
-      pending.current = null
-      status('')
+      if (pending.current === ctrl) {
+        pending.current = null
+        status('')
+      }
     }
   }
+
   async function send(value, documentId = null) {
     const question = value.trim()
     if (question.length < 2 || pending.current || progress) return
     const controller = new AbortController()
+    const { signal } = controller
     pending.current = controller
+    const attempt = retry.current?.question === question && !documentId
+      ? retry.current
+      : { question, documentId, requestId: crypto.randomUUID?.() }
+    retry.current = null
+    setSending(question)
     write('')
     fail('')
     notify('')
     void loadAnswer().catch(() => {})
     status('Connecting')
+    let id = chat
+    let expired = false
+    // Also bounds time spent waiting for a token or a stalled response body.
+    const timer = setTimeout(() => {
+      expired = true
+      controller.abort()
+    }, 95000)
+    const cancelled = new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
     try {
-      let id = chat
       if (signed && !id) {
-        id = (await api.post(chats, context, { signal: controller.signal }))
-          .data.id
+        const response = await Promise.race([api.post(chats, context, { signal }), cancelled])
+        signal.throwIfAborted()
+        id = response.data.id
         setChat(id)
       }
-      const result = await stream(
+      const last = messages.at(-1)
+      const recent = []
+      if (!signed) {
+        for (const m of messages.slice(-6).reverse()) {
+          if (m.cards?.length) break
+          for (const s of m.sources) if (!recent.includes(s.document)) recent.push(s.document)
+          if (recent.length >= 2) break
+        }
+      }
+      let lastSources = null
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i].sources?.length) {
+          lastSources = messages[i].sources
+          break
+        }
+      }
+      const recentAmbiguous =
+        !signed &&
+        Boolean(lastSources) &&
+        new Set(lastSources.map((s) => s.document)).size > 1
+      const result = await Promise.race([stream(
         {
           ...context,
           chat: id,
+          request_id: signed ? attempt.requestId : undefined,
           question,
           consent,
-          selected_document:
-            documentId ||
-            (!signed &&
-            /\b(he|his|she|her|it|this resume|this document|this notice|what about)\b/i.test(
-              question,
-            ) &&
-            new Set(messages.at(-1)?.sources.map((s) => s.document)).size === 1
-              ? messages.at(-1).sources[0].document
-              : null),
-          selected_request: signed ? null : (messages.at(-1)?.selected ?? null),
-          previous: signed ? '' : messages.at(-1)?.question || '',
+          selected_document: attempt.documentId,
+          recent_documents: recent.slice(0, 5),
+          recent_ambiguous: recentAmbiguous,
+          selected_request: signed ? null : (last?.selected ?? null),
+          previous: signed ? '' : last?.question || '',
         },
-        controller.signal,
-        status,
-      )
-      if (!controller.signal.aborted) {
-        setMessages((old) => [...old, result])
-        bump((n) => n + 1)
-      }
+        signal,
+        (step) => { if (pending.current === controller && !signal.aborted) status(step) },
+      ), cancelled])
+      signal.throwIfAborted()
+      setMessages((old) => [...old, result])
+      bump((n) => n + 1)
     } catch (e) {
+      if (pending.current !== controller) return
       write(question)
-      if (!controller.signal.aborted)
-        fail(
-          errors[e.status] ||
-            (e instanceof Error &&
-            !(e instanceof TypeError || e instanceof SyntaxError)
-              ? e.message
-              : 'Connection interrupted. Please retry.'),
-        )
+      retry.current = attempt
+      if (e.status === 404 && id) {
+        setChat(null)
+        setMessages([])
+        older(false)
+        retry.current = { ...attempt, requestId: crypto.randomUUID?.() }
+      }
+      if (signal.aborted && !expired) notify('Request cancelled.')
+      else fail(errors[e.status] || (expired || e.status >= 500 || e.cause === 'service'
+        ? 'The assistant is temporarily unavailable. Please retry.'
+        : 'Unable to connect. Please check your connection and try again.'))
     } finally {
-      pending.current = null
-      status('')
-      allow(false)
+      clearTimeout(timer)
+      if (pending.current === controller) {
+        pending.current = null
+        setSending('')
+        status('')
+        allow(false)
+      }
     }
   }
   async function preview(s, q) {
@@ -571,11 +643,15 @@ export default function Assistant({ profile, requests, latest }) {
             <button
               type="button"
               className="text-xs text-brand"
-              onClick={() => send(messages.at(-1).question)}
+              onClick={() => {
+                const last = messages.at(-1)
+                send(last.question, last.sources.length && !last.cards && !last.clarify && new Set(last.sources.map(s => s.document)).size === 1 ? last.sources[0].document : null)
+              }}
             >
               Regenerate
             </button>
           )}
+          {sending && <p className="ml-auto w-fit rounded-xl bg-teal-500/10 px-4 py-3 text-sm">{sending}</p>}
           {progress && (
             <p role="status" className="text-sm text-brand">
               {progress}…
@@ -586,6 +662,7 @@ export default function Assistant({ profile, requests, latest }) {
         {error && (
           <p role="alert" className="text-danger">
             {error}{' '}
+            {retry.current?.open && <button type="button" className="btn" onClick={() => select(retry.current.open,false,retry.current.page)}>Retry</button>}
             {draft && (
               <button type="button" className="btn" onClick={() => send(draft)}>
                 Retry
@@ -604,7 +681,7 @@ export default function Assistant({ profile, requests, latest }) {
               disabled={!!progress}
               maxLength={600}
               placeholder="Ask a question…  Shift + Enter for a new line"
-              onChange={(e) => write(e.target.value)}
+              onChange={(e) => { retry.current = null; fail(''); write(e.target.value) }}
               onKeyDown={(e) => {
                 if (
                   e.key === 'Enter' &&
@@ -635,7 +712,6 @@ export default function Assistant({ profile, requests, latest }) {
               <button
                 type="button"
                 className="btn"
-                disabled={!pending.current}
                 onClick={() => pending.current?.abort()}
               >
                 <Square />
