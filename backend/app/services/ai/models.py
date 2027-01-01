@@ -54,9 +54,14 @@ def embed(texts):
 
 
 def rerank(question, texts):
+    from torch.nn import Identity
+
     with lock:
         return load(True).predict(
-            [(question, t) for t in texts], batch_size=16, show_progress_bar=False
+            [(question, t) for t in texts],
+            activation_fn=Identity(),
+            batch_size=16,
+            show_progress_bar=False,
         )
 
 
