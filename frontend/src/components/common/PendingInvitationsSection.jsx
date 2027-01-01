@@ -11,7 +11,7 @@ import {
 import { useOrganization } from '../../hooks/useOrganization'
 import { Button } from '../ui/Button'
 
-export function PendingInvitationsSection() {
+export function PendingInvitationsSection({ compact = false }) {
   const {
     pendingInvitations,
     acceptInvitation,
@@ -54,8 +54,19 @@ export function PendingInvitationsSection() {
     }
   }
 
+  if (
+    compact &&
+    !pendingInvitations.length &&
+    !invitationError &&
+    !feedback &&
+    !error
+  )
+    return null
   return (
-    <div className="rounded-md border border-line bg-surface p-6 sm:p-6   space-y-5">
+    <div
+      id="invitations"
+      className="rounded-md border border-line bg-surface p-6 sm:p-6   space-y-5"
+    >
       <div className="flex items-center justify-between gap-3 border-b border-line pb-4">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-md border border-teal-500/30 bg-teal-600/15 text-brand">
