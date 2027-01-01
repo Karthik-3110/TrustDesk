@@ -604,6 +604,8 @@ def request_page(db, q, f, user=None, manager=False):
         f.sort, R.id.desc()
     )
     rows = q.order_by(order, R.id).offset((f.page - 1) * SIZE).limit(SIZE).all()
+    if not rows and f.page == 1:
+        return {"total": 0, "size": SIZE, "items": []}
     apps = db.query(S).filter(S.request_id.in_([r.id for r, t in rows]))
     counts = (
         dict(
@@ -1628,7 +1630,7 @@ def submission_page(db, f, scope):
             )
         )
     if f.status:
-        q = q.filter(S.status == f.status)
+        q = q.filter(S.status.in_(PENDING) if f.status == "PENDING" else S.status == f.status)
     if f.request:
         q = q.filter(
             R.id == int(f.request)
@@ -1655,6 +1657,8 @@ def submission_page(db, f, scope):
         "submitted": S.submitted.desc().nullslast(),
     }.get(f.sort, S.updated.desc())
     rows = q.order_by(order, S.id.desc()).offset((f.page - 1) * SIZE).limit(SIZE).all()
+    if not rows and f.page == 1:
+        return {"total": 0, "size": SIZE, "items": []}
     statuses = {}
     for sid, sec in db.query(File.submission_id, File.security).filter(
         File.submission_id.in_([row[0].id for row in rows]),
@@ -1688,6 +1692,7 @@ def inbox(
 
 def metrics(db, user, a=None):
     stats = {}
+    deadlines = []
     recent = []
     permissions = PERMISSIONS[a.membership.role] if a else set()
     if a and "requests.read" in permissions:
@@ -1703,6 +1708,12 @@ def metrics(db, user, a=None):
             draft_requests=counts.get("DRAFT", 0),
             closed=counts.get("CLOSED", 0),
         )
+        deadlines = [
+            {"title": title, "at": due, "to": f"/organization/requests/{rid}"}
+            for rid, title, due in q.with_entities(R.id, R.title, R.deadline)
+            .filter(effective() == "OPEN", R.deadline > now())
+            .order_by(R.deadline, R.id).limit(4)
+        ]
         recent.extend(
             {
                 "title": r.title or code(r),
@@ -1735,6 +1746,13 @@ def metrics(db, user, a=None):
                 stats["security_review"] = restricted(db, a).count()
         else:
             stats["draft"] = counts.get("DRAFT", 0)
+            due = func.coalesce(S.correction_due, R.deadline)
+            deadlines = [
+                {"title": title, "at": at, "to": f"/my-submissions/{sid}", "status": status}
+                for sid, title, at, status in q.with_entities(S.id, R.title, due, S.status)
+                .filter(S.status.in_(["DRAFT", "CORRECTION_REQUESTED"]), due > now())
+                .order_by(due, S.id).limit(4)
+            ]
         for s, title in q.with_entities(S, R.title).order_by(S.updated.desc()).limit(4):
             recent.append(
                 {
@@ -1751,6 +1769,7 @@ def metrics(db, user, a=None):
             )
     return {
         "stats": stats,
+        "deadlines": deadlines,
         "recent": sorted(recent, key=lambda x: x["at"], reverse=True),
     }
 
@@ -1770,10 +1789,13 @@ def org_stats(
 @router.get("/notifications")
 def notifications(db: DB, user: Actor, page: Page = 1):
     q = db.query(Notification).filter_by(user_id=user.id)
+    total, unread = q.with_entities(
+        func.count(), func.count().filter(Notification.read_at.is_(None))
+    ).one()
     return {
-        "total": q.count(),
+        "total": total,
         "size": SIZE,
-        "unread": q.filter_by(read_at=None).count(),
+        "unread": unread,
         "items": [
             {
                 "id": n.id,
