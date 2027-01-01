@@ -17,6 +17,7 @@ export function DocumentDetails({
   refresh,
   action,
 }) {
+  const [reportOpen, showReport] = useState(false)
   const [expanded, expand] = useState(null)
   const [mode, setMode] = useState('details')
   const [busy, setBusy] = useState(false)
@@ -112,6 +113,7 @@ export function DocumentDetails({
         {mode === 'details' && (
           <>
             <div>
+              <h2>Overview</h2>
               <p>
                 {doc.document_id} · {doc.filename} ·{' '}
                 {formatBytes(doc.file_size_bytes)} · {doc.page_count} pages
@@ -126,7 +128,11 @@ export function DocumentDetails({
               ) : (
                 <>
                   <p>Requested visibility / {doc.intended_visibility}</p>
-                  <p>Current access / {doc.visibility.replaceAll('_', ' ')} &middot; Publication / {doc.publication_status.replaceAll('_', ' ')}</p>
+                  <p>
+                    Current access / {doc.visibility.replaceAll('_', ' ')}{' '}
+                    &middot; Publication /{' '}
+                    {doc.publication_status.replaceAll('_', ' ')}
+                  </p>
                 </>
               )}
               {doc.intended_visibility === 'public' &&
@@ -138,31 +144,39 @@ export function DocumentDetails({
                     className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
                   >
                     <p>{doc.publication_block_reason}</p>
-                    <Link
-                      to="/organization/settings"
-                      className="mt-1 inline-block font-medium underline"
-                    >
-                      Manage visibility
-                    </Link>
+                    {manager && (
+                      <Link
+                        to="/organization/settings"
+                        className="mt-1 inline-block font-medium underline"
+                      >
+                        Manage visibility
+                      </Link>
+                    )}
                   </div>
                 )}
             </div>
             {org.permissions.includes('sentinel.read') && (
-              <DocumentReport
-                path={path}
-                editable={
-                  org.permissions.includes('documents.update') && !doc.archived
-                }
-                manager={manager}
-                save={save}
-                busy={busy}
-              />
+              <details onToggle={(e) => showReport(e.currentTarget.open)}>
+                <summary>Security report</summary>
+                {reportOpen && (
+                  <DocumentReport
+                    path={path}
+                    editable={
+                      org.permissions.includes('documents.update') &&
+                      !doc.archived
+                    }
+                    manager={manager}
+                    save={save}
+                    busy={busy}
+                  />
+                )}
+              </details>
             )}
             {!doc.file_available && (
               <p>
                 Original unavailable.{' '}
                 {manager
-                  ? 'Open Versions to upload a replacement.'
+                  ? 'Open Version history to upload a replacement.'
                   : 'Ask the organization owner to upload a replacement.'}
               </p>
             )}
@@ -201,7 +215,7 @@ export function DocumentDetails({
                         className="btn"
                         onClick={() => setMode('versions')}
                       >
-                        Versions
+                        Version history
                       </button>
                     )}
                     {org.permissions.includes('documents.update') &&
