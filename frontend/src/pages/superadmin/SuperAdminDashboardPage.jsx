@@ -1,7 +1,8 @@
+import { registrationChanged } from '../onboarding/Registration'
 import {Monitoring} from '../../features/ai/Dashboards'
 import { superAdminApi } from '../../services/api/superadmin'
 import { Verification, Reports } from './Verification'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   AlertCircle,
@@ -20,7 +21,7 @@ import {
   logoutSuperAdmin,
   revokeSuperAdminKeepalive,
   saAddOrganizationMember,
-  saApproveRequest,
+
   saCreateOrganization,
   saFetchActivity,
   saFetchOrganizationMembers,
@@ -28,7 +29,7 @@ import {
   saFetchOverview,
   saFetchRequests,
   saFetchUsers,
-  saRejectRequest,
+
   saRemoveMember,
   saUpdateMemberRole,
   saUpdateOrganizationStatus,
@@ -57,11 +58,12 @@ export function SuperAdminDashboardPage() {
   const [tab, setTab] = useState('overview')
 
   // Shared state
+  const overviewRevision = useRef(0)
+  const [savingSettings, setSavingSettings] = useState(false)
   const [overview, setOverview] = useState(null)
   const [requests, setRequests] = useState([])
   const [statusFilter, setStatusFilter] = useState('pending')
   const [selectedReq, setSelectedReq] = useState(null)
-  const [reviewNotes, setReviewNotes] = useState('')
 
   const [orgs, setOrgs] = useState([])
   const [selectedOrg, setSelectedOrg] = useState(null)
@@ -145,12 +147,13 @@ export function SuperAdminDashboardPage() {
     setError('')
     try {
       if (tab === 'overview' || tab === 'screening' || tab === 'settings') {
+        const revision = ++overviewRevision.current
         const data = await saFetchOverview()
         if (tab === 'screening')
           data.health = (
             await superAdminApi.get('/api/superadmin/security/health')
           ).data
-        setOverview(data)
+        if (revision === overviewRevision.current) setOverview(data)
       } else if (tab === 'approvals') {
         const list = await saFetchRequests(statusFilter)
         setRequests(list)
@@ -214,45 +217,6 @@ export function SuperAdminDashboardPage() {
   async function handleLogout() {
     await logoutSuperAdmin()
     navigate('/superadmin', { replace: true })
-  }
-
-  async function handleApprove() {
-    if (!selectedReq) return
-    if (!window.confirm('Approve this organization and create its workspace?'))
-      return
-    setBusy(true)
-    setError('')
-    setSuccess('')
-    try {
-      const updated = await saApproveRequest(selectedReq.id, reviewNotes)
-      setReviewNotes('')
-      setSuccess(
-        `Approved ${updated.organization_name} (${updated.approved_organization_id} / ${updated.approved_tenant_id}).`,
-      )
-      await loadTabData()
-    } catch (err) {
-      handleSessionError(err)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function handleReject() {
-    if (!selectedReq) return
-    if (!window.confirm('Reject this organization request?')) return
-    setBusy(true)
-    setError('')
-    setSuccess('')
-    try {
-      const updated = await saRejectRequest(selectedReq.id, reviewNotes.trim())
-      setReviewNotes('')
-      setSuccess(`Rejected ${updated.organization_name}.`)
-      await loadTabData()
-    } catch (err) {
-      handleSessionError(err)
-    } finally {
-      setBusy(false)
-    }
   }
 
   async function handleCreateOrg(e) {
@@ -515,8 +479,10 @@ export function SuperAdminDashboardPage() {
               <label className="flex items-center gap-2.5 text-sm text-ink cursor-pointer">
                 <input
                   type="checkbox"
+                  disabled={savingSettings}
                   checked={overview.accept_requests}
                   onChange={async (e) => {
+                    if (savingSettings) return
                     const next = e.target.checked
                     if (
                       !window.confirm(
@@ -527,12 +493,23 @@ export function SuperAdminDashboardPage() {
                     ) {
                       return
                     }
+                    setSavingSettings(true)
+                    setSuccess('')
+                    setError('')
                     try {
-                      await saUpdateSettings(next)
+                      const result = await saUpdateSettings(next)
+                      if (result?.accept_requests !== next) {
+                        throw new Error('Could not confirm the registration setting. Please try again.')
+                      }
+                      overviewRevision.current++
+                      setOverview(previous => ({ ...previous, accept_requests: next }))
                       setSuccess('Platform settings updated.')
-                      await loadTabData()
+                      registrationChanged()
                     } catch (err) {
+                      await loadTabData()
                       handleSessionError(err)
+                    } finally {
+                      setSavingSettings(false)
                     }
                   }}
                 />
@@ -588,7 +565,6 @@ export function SuperAdminDashboardPage() {
                       type="button"
                       onClick={() => {
                         setSelectedReq(req)
-                        setReviewNotes('')
                       }}
                       className={`w-full text-left rounded-md border p-4 cursor-pointer ${
                         selectedReq?.id === req.id
