@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.db.ai import Knowledge as K
 from app.db.ai import Passage as P
 from app.db.database import SessionLocal
-from app.db.models import Attachment, Document, DocumentChunk
+from app.db.models import Document, DocumentChunk
 from app.services.ai import models
 from app.services.ai.access import material
 from app.services.extraction_service import extract_text
@@ -29,55 +29,62 @@ def enqueue(db, document_id):
     return db.query(K).filter_by(document_id=document_id).with_for_update().one()
 
 
-def stage(db, pages, checksum, **source):
+def stage(db, pages, checksum, *, document_id):
     """Attach the safe extraction only to its own transactional queue entry."""
     db.flush()
-    db.query(K).filter_by(**source, excluded=False).update(
+    db.query(K).filter_by(document_id=document_id, excluded=False).update(
         {K.pending_pages: {"checksum": checksum, "pages": pages}},
         synchronize_session=False,
     )
 
 
 def backfill(batch=100, *, repair_only=False):
-    for table, key, condition in [
-        (Document, K.document_id, Document.origin == "member"),
-        (Attachment, K.attachment_id, Attachment.current),
-    ]:
-        cursor = None
-        while True:
-            with SessionLocal.begin() as db:
-                q = select(table.id).where(condition).order_by(table.id).limit(batch)
-                if cursor is not None:
-                    q = q.where(table.id > cursor)
-                ids = list(db.scalars(q))
-                if not ids:
-                    break
-                db.execute(
-                    insert(K)
-                    .values([{key.key: i} for i in ids])
-                    .on_conflict_do_nothing()
+    from app.db.models import Tenant
+    from app.services.ai.access import public_documents
+
+    key = K.document_id
+    cursor = None
+    while True:
+        with SessionLocal.begin() as db:
+            q = (
+                select(Document.id)
+                .join(Tenant, Tenant.id == Document.tenant_id)
+                .where(
+                    public_documents(True),
+                    Document.organization_id == Tenant.organization_id,
                 )
-                db.query(K).filter(
-                    key.in_(ids),
-                    ~K.excluded,
-                    or_(
-                        K.status == "NOT_INDEXED"
-                        if repair_only
-                        else K.status.in_(["NOT_INDEXED", "FAILED", "RESTRICTED"]),
-                        (K.status == "READY")
-                        & ~select(P.id)
-                        .where(
-                            P.index_id == K.id,
-                            P.policy == models.POLICY,
-                            P.model == models.MODEL,
-                        )
-                        .exists(),
-                    ),
-                ).update(
-                    {"status": "QUEUED", "attempts": 0, "due": now(), "error": None},
-                    synchronize_session=False,
-                )
-                cursor = ids[-1]
+                .order_by(Document.id)
+                .limit(batch)
+            )
+            if cursor is not None:
+                q = q.where(Document.id > cursor)
+            ids = list(db.scalars(q))
+            if not ids:
+                break
+            db.execute(
+                insert(K).values([{key.key: i} for i in ids]).on_conflict_do_nothing()
+            )
+            db.query(K).filter(
+                key.in_(ids),
+                ~K.excluded,
+                or_(
+                    K.status == "NOT_INDEXED"
+                    if repair_only
+                    else K.status.in_(["NOT_INDEXED", "FAILED", "RESTRICTED"]),
+                    (K.status == "READY")
+                    & ~select(P.id)
+                    .where(
+                        P.index_id == K.id,
+                        P.policy == models.POLICY,
+                        P.model == models.MODEL,
+                    )
+                    .exists(),
+                ),
+            ).update(
+                {"status": "QUEUED", "attempts": 0, "due": now(), "error": None},
+                synchronize_session=False,
+            )
+            cursor = ids[-1]
 
 
 def pages(meta, checksum, key, pending=None):
@@ -126,7 +133,9 @@ def pages(meta, checksum, key, pending=None):
 def work(job_id=None):
     with SessionLocal.begin() as db:
         q = db.query(K).filter(
-            K.status.in_(["QUEUED", "PROCESSING", "OUTDATED"]), K.due <= func.now()
+            K.document_id.isnot(None),
+            K.status.in_(["QUEUED", "PROCESSING", "OUTDATED"]),
+            K.due <= func.now(),
         )
         if job_id:
             q = q.filter_by(id=job_id)
