@@ -223,8 +223,10 @@ small,
 .signed {
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
 }
 .side {
+  grid-row: 1 / 3;
   height: 100dvh;
   position: sticky;
   top: 0;
@@ -237,10 +239,9 @@ small,
   gap: 6px;
 }
 .side select {
-  margin: 18px 0 0;
+  margin: 18px 0 14px;
   width: 100%;
 }
-.side small,
 .kicker {
   display: block;
   font-size: 11px;
@@ -248,9 +249,7 @@ small,
   letter-spacing: 0.11em;
   text-transform: uppercase;
 }
-.side small {
-  margin: 22px 12px 6px;
-}
+
 .navlink {
   padding: 10px 12px;
   width: 100%;
@@ -325,12 +324,14 @@ small,
   border-bottom: 1px solid var(--color-line);
   margin-bottom: 16px;
 }
+.tabs a,
 .tabs button {
   padding: 10px 1px;
   border-bottom: 2px solid transparent;
   color: var(--color-muted);
   font-weight: 550;
 }
+.tabs [aria-current='page'],
 .tabs [aria-pressed='true'] {
   color: var(--color-brand);
   border-color: currentColor;
@@ -510,14 +511,33 @@ progress {
     display: block;
   }
   .side {
-    position: static;
+    padding: 0;
     height: auto;
-    border-right: 0;
-    border-bottom: 1px solid var(--color-line);
-    padding: 10px 14px;
+    border: 0;
+    position: static;
   }
-  .side .brand {
-    margin-right: auto;
+  .side .spread {
+    display: none;
+  }
+  .side nav.opened {
+    position: fixed;
+    inset: 0 auto 0 0;
+    max-width: min(84vw, 280px);
+    z-index: 41;
+    overflow: auto;
+    background: var(--color-surface);
+    align-content: start;
+    padding: 16px;
+    margin: 0;
+  }
+  .workspace-bar .toggle {
+    order: 0;
+  }
+  .drawer-shade {
+    position: fixed;
+    inset: 0;
+    background: #051d2966;
+    z-index: 40;
   }
   .top-inner {
     gap: 12px;
@@ -534,8 +554,12 @@ progress {
   .side nav {
     display: none;
   }
-  .top nav.opened,
   .side nav.opened {
+    display: grid;
+    width: 100%;
+    gap: 5px;
+  }
+  .top nav.opened {
     display: grid;
     order: 4;
     width: 100%;
@@ -715,7 +739,111 @@ progress {
   border-color: var(--color-danger);
   outline-color: var(--color-danger);
 }
-.page fieldset, .page .field, .page .field > :is(input,textarea,select) {
+.page fieldset,
+.page .field,
+.page .field > :is(input, textarea, select) {
   min-width: 0;
   max-width: 100%;
+}
+
+.workspace-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px var(--gutter);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-line);
+  font-size: 14px;
+}
+.workspace-bar button {
+  flex-shrink: 0;
+}
+.workspace-bar .avatar {
+  border-radius: 50%;
+  width: 36px;
+  height: 36px;
+}
+.flyout {
+  position: fixed;
+  inset: 64px 12px auto auto;
+  margin: 0;
+  width: min(360px, calc(100vw - 24px));
+  max-height: calc(100dvh - 80px);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  padding: 18px;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  box-shadow: 0 14px 42px #03172122;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#account-menu {
+  width: min(280px, calc(100vw - 24px));
+}
+.unread {
+  position: absolute;
+  right: 0;
+  top: 0;
+  background: var(--color-brand);
+  color: var(--color-surface);
+  border-radius: 1rem;
+  font-size: 11px;
+  padding: 1px 5px;
+}
+.side .navlink {
+  margin: 2px 0;
+}
+.side .navlink.active {
+  box-shadow: inset 3px 0 var(--color-brand);
+}
+.signed main {
+  min-width: 0;
+}
+.signed .tabs {
+  margin: 0;
+  gap: 4px 18px;
+  font-size: 14px;
+}
+.signed fieldset {
+  min-width: 0;
+}
+.signed input[aria-invalid='true'],
+.signed textarea[aria-invalid='true'],
+.signed select[aria-invalid='true'] {
+  border-color: var(--color-danger);
+}
+.signed summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.signed table th {
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+.signed table td {
+  overflow-wrap: normal;
+}
+@media (min-width: 60.001rem) {
+  .signed:has(.compact) {
+    grid-template-columns: 74px minmax(0, 1fr);
+  }
+  .compact .brand,
+  .compact .navlink span,
+  .drawer-shade {
+    display: none;
+  }
+  .compact .navlink {
+    justify-content: center;
+  }
+  .compact select {
+    color: transparent;
+    cursor: pointer;
+    background: var(--accent) url(/favicon.svg) center/22px no-repeat;
+  }
+  .compact option {
+    color: var(--color-ink);
+    background: var(--color-surface);
+  }
 }
