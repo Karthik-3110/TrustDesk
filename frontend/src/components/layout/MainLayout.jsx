@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useAuth } from '../../hooks/useAuth'
 import { useOrganization } from '../../hooks/useOrganization'
@@ -21,7 +22,15 @@ export function MainLayout({ children }) {
       </a>
       <Navbar />
       <main id="main" key={scope}>
-        {children}
+        <Suspense
+          fallback={
+            <p className="page" role="status">
+              Loading...
+            </p>
+          }
+        >
+          {children}
+        </Suspense>
       </main>
     </div>
   )
