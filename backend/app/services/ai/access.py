@@ -1,17 +1,14 @@
 """Authoritative scope and source checks shared by search, history and preview."""
 
 from fastapi import HTTPException
+from sqlalchemy.orm import defer
 
-from app.api import exchange
-from app.core.tenant import require_organization_membership
 from app.db.ai import Knowledge as K
 from app.db.ai import Passage as P
-from app.db.models import Attachment as A
 from app.db.models import Document as D
-from app.db.models import DocumentRequest, Submission, Tenant, User
 from app.db.models import DocumentVersion as V
+from app.db.models import Tenant
 from app.services.ai.models import MODEL, POLICY
-from app.services.document_service import visible_documents
 from app.services.public_library_service import _public_doc_filter
 from app.services.publishing_service import public_org_filter
 from app.services.risk_engine import for_publication
@@ -23,24 +20,15 @@ def require(value):
     return value
 
 
-def scope(db, request, user, kind, org, sid):
+def scope(db, user, kind, org):
     if user:
         require(user.is_active)
-    if kind == "personal":
-        r, s = exchange.applicant(db, require(user), require(sid))
-        t = require(db.get(Tenant, r.tenant_id))
-        require(t.organization_id == org)
-        return t, (r, s)
-    require(sid is None)
-    if kind == "internal":
-        access = require_organization_membership(org, request, require(user), db)
-        return access.tenant, access
     require(kind == "public")
     return require(
         db.query(Tenant)
         .filter(public_org_filter(), Tenant.organization_id == org)
         .first()
-    ), None
+    )
 
 
 def screened(v):
@@ -63,6 +51,10 @@ def eligible(d, v):
         d
         and v
         and d.origin == "member"
+        and d.publication_status == "published"
+        and d.visibility in ("public_anonymous", "public_authenticated")
+        and d.intended_visibility == "public"
+        and v.is_current_published
         and not d.archived
         and d.tenant_id == v.tenant_id
         and d.id == v.document_id
@@ -75,43 +67,39 @@ def eligible(d, v):
     )
 
 
+def public_documents(signed):
+    return _public_doc_filter(is_authenticated=signed)
+
+
 def material(db, k):
-    if k.document_id:
-        d = db.get(D, k.document_id)
-        v = db.get(V, d.current_version_id) if d and d.current_version_id else None
-        if not eligible(d, v):
-            return
-        meta = {
+    row = (
+        db.query(D, V)
+        .join(V, V.id == D.current_version_id)
+        .join(Tenant, Tenant.id == D.tenant_id)
+        .filter(
+            D.id == k.document_id,
+            D.organization_id == Tenant.organization_id,
+            public_documents(True),
+        )
+        .first()
+    )
+    if not row or not eligible(*row):
+        return
+    d, v = row
+    return (
+        {
             "document_id": d.id,
             "version_id": v.id,
             "owner": v.uploaded_by_user_id,
             "tenant_id": d.tenant_id,
             "title": d.public_title or d.filename,
-        }
-    else:
-        v = db.get(A, k.attachment_id)
-        if not v or not v.current or not screened(v) or not exchange.cleared(v):
-            return
-        s = db.get(Submission, v.submission_id)
-        r = db.get(DocumentRequest, s.request_id)
-        meta = {
-            "application_id": s.id,
-            "attachment_id": v.id,
-            "owner": s.applicant,
-            "tenant_id": r.tenant_id,
-            "title": v.filename,
-        }
-    t = db.get(Tenant, meta["tenant_id"])
-    if (
-        t
-        and t.status == "active"
-        and db.get(User, meta["owner"])
-        and (not k.document_id or d.organization_id == t.organization_id)
-    ):
-        return meta, v.checksum_sha256, v.storage_key
+        },
+        v.checksum_sha256,
+        v.storage_key,
+    )
 
 
-def authorized(db, t, context, user, personal=False):
+def authorized(db, t, user):
     q = (
         db.query(P, K)
         .join(K, P.index_id == K.id)
@@ -123,22 +111,9 @@ def authorized(db, t, context, user, personal=False):
             P.policy == POLICY,
         )
     )
-    if personal:
-        _, s = require(context)
-        return (
-            q.add_entity(A)
-            .join(A, P.attachment_id == A.id)
-            .filter(
-                A.id == K.attachment_id,
-                A.current,
-                A.submission_id == s.id,
-                P.application_id == s.id,
-                P.owner == user.id,
-                A.security.in_(exchange.CLEAR),
-            )
-        )
     q = (
         q.add_entity(V)
+        .add_entity(D)
         .join(D, P.document_id == D.id)
         .join(V, V.id == P.version_id)
         .join(Tenant, Tenant.id == D.tenant_id)
@@ -150,6 +125,10 @@ def authorized(db, t, context, user, personal=False):
             ~D.archived,
             D.scan_status == "safe",
             V.scan_status == "safe",
+            V.processing_status == "COMPLETE",
+            V.security_report["sha256"].as_string() == V.checksum_sha256,
+            V.security_report["security_status"].as_string().in_(["SAFE", "CLEARED"]),
+            V.security_report["sentinel"]["scan_status"].as_string() == "safe",
             D.extraction_status == "completed",
             V.extraction_status == "completed",
             V.approved_at.isnot(None),
@@ -160,50 +139,34 @@ def authorized(db, t, context, user, personal=False):
             V.uploaded_by_user_id == P.owner,
         )
     )
-    if context and not isinstance(context, tuple):
-        return q.filter(
-            D.id.in_(visible_documents(db, context).with_entities(D.id).statement)
-        )
     return q.filter(_public_doc_filter(is_authenticated=user is not None))
 
 
-def resolve(db, t, context, user, ids):
+def resolve(db, t, user, ids):
     if not ids:
         return []
     found = {}
-    # Query the same anonymous policy once for the candidate set.
-    public = set(
-        db.scalars(
-            db.query(P.id)
-            .join(D, P.document_id == D.id)
-            .join(Tenant, Tenant.id == D.tenant_id)
-            .filter(
-                P.id.in_(ids),
-                D.tenant_id == t.id,
-                P.version_id == D.current_version_id,
-                _public_doc_filter(is_authenticated=False),
-            )
-            .statement
-        )
-    )
-    for personal in [False, True] if isinstance(context, tuple) else [False]:
-        for p, k, v in authorized(db, t, context, user, personal).filter(P.id.in_(ids)):
-            if not screened(v) or (personal and not exchange.cleared(v)):
-                continue
-            d = None if personal else db.get(D, p.document_id)
-            cloud = bool(d and k.cloud_version == v.id and p.id in public)
-            found[p.id] = {
-                "id": str(p.id),
-                "title": (d.public_title or d.filename) if d else v.filename,
-                "version": v.version_number if d else v.version,
-                "page": p.page,
-                "published": v.published_at.isoformat()
-                if d and v.published_at
-                else None,
-                "section": p.heading,
-                "excerpt": p.content,
-                "link": "/api/ai/sources/" + str(p.id),
-                "cloud": cloud,
-                "document": d.id if d else f"file-{v.id}",
-            }
+    for p, k, v, d in (
+        authorized(db, t, user)
+        .options(defer(P.embedding), defer(P.search), defer(K.pending_pages))
+        .filter(P.id.in_(ids))
+    ):
+        if not screened(v):
+            continue
+        found[p.id] = {
+            "id": str(p.id),
+            "title": d.public_title or d.filename,
+            "version": v.version_number,
+            "page": p.page,
+            "published": v.published_at.isoformat() if v.published_at else None,
+            "section": p.heading,
+            "excerpt": p.content,
+            "link": "/api/ai/sources/" + str(p.id),
+            "cloud": bool(
+                k.cloud_version == v.id
+                and d.visibility == "public_anonymous"
+                and t.allow_anonymous_reading
+            ),
+            "document": d.id,
+        }
     return [found[i] for i in ids if i in found]
