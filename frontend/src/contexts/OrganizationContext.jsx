@@ -1,4 +1,12 @@
-import { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  createContext,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import { useLocation } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
 import {
   acceptMyInvitationApi,
@@ -16,7 +24,7 @@ export const OrganizationContext = createContext({
   pendingInvitations: [],
   loading: false,
   error: null,
-  selectOrganization: () => {},
+
   refreshOrganizations: async () => {},
   refreshInvitations: async () => {},
   acceptInvitation: async () => {},
@@ -57,7 +65,8 @@ function WorkspaceState({ children }) {
       setPendingInvitations(list)
       return list
     } catch (err) {
-      if (revision === invitationRevision.current) setInvitationError(err.message)
+      if (revision === invitationRevision.current)
+        setInvitationError(err.message)
       return []
     }
   }, [isAuthenticated])
@@ -115,18 +124,6 @@ function WorkspaceState({ children }) {
     }
   }, [isAuthenticated, refreshOrganizations])
 
-  const selectOrganization = useCallback(
-    (organizationId) => {
-      const exists = organizations.some(
-        (org) => org.organization_id === organizationId,
-      )
-      if (!exists) return
-      setActiveOrgId(organizationId)
-      sessionStorage.setItem(ACTIVE_ORG_STORAGE_KEY, organizationId)
-    },
-    [organizations, ACTIVE_ORG_STORAGE_KEY],
-  )
-
   const acceptInvitation = useCallback(
     async (invitationId) => {
       const result = await acceptMyInvitationApi(invitationId)
@@ -168,11 +165,29 @@ function WorkspaceState({ children }) {
     return updated
   }, [])
 
+  const { pathname, search } = useLocation()
+  const param = new URLSearchParams(search).get('org')
+  const scoped =
+    /^\/organization(?:\/|$)/.test(pathname) ||
+    (param && ['/notifications', '/profile'].includes(pathname))
+  const requested = param ?? activeOrgId
   const activeOrganization = useMemo(
     () =>
-      organizations.find((org) => org.organization_id === activeOrgId) || null,
-    [organizations, activeOrgId],
+      scoped
+        ? organizations.find((item) => item.organization_id === requested) ||
+          null
+        : null,
+    [organizations, requested, scoped],
   )
+  useEffect(() => {
+    if (activeOrganization) {
+      setActiveOrgId(activeOrganization.organization_id)
+      sessionStorage.setItem(
+        ACTIVE_ORG_STORAGE_KEY,
+        activeOrganization.organization_id,
+      )
+    }
+  }, [activeOrganization, ACTIVE_ORG_STORAGE_KEY])
 
   return (
     <OrganizationContext.Provider
@@ -183,7 +198,7 @@ function WorkspaceState({ children }) {
         invitationError,
         loading,
         error,
-        selectOrganization,
+
         refreshOrganizations,
         refreshInvitations,
         acceptInvitation,
