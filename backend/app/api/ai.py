@@ -4,7 +4,7 @@ import logging
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
@@ -49,7 +49,7 @@ def visitor(
 Visitor = Annotated[User | None, Depends(visitor)]
 Admin = Annotated[OrganizationAccess, Depends(permitted("organization.update"))]
 Page = Annotated[int, Query(ge=1, le=100000)]
-Scope = Literal["public", "internal", "personal"]
+Scope = Literal["public"]
 Org = Annotated[str, Field(min_length=1, max_length=50)]
 
 
@@ -57,7 +57,6 @@ class Context(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     scope: Scope
     org: Org
-    application: int | None = Field(None, gt=0)
 
 
 class Ask(Context):
@@ -65,6 +64,7 @@ class Ask(Context):
     previous: str = Field("", max_length=600)
     chat: UUID | None = None
     consent: bool = False
+    selected_document: str | None = Field(None, min_length=1, max_length=80)
     selected_request: int | None = Field(None, gt=0, le=2147483647)
 
 
@@ -76,25 +76,22 @@ class Feedback(BaseModel):
     helpful: bool
 
 
-def owned(db, request, user, cid):
-    chat = require(db.query(Chat).filter_by(id=cid, user_id=user.id).first())
-    t, ctx = access.scope(
-        db,
-        request,
-        user,
-        chat.scope,
-        db.get(Tenant, chat.tenant_id).organization_id,
-        chat.application_id,
+def owned(db, user, cid, org):
+    t = access.scope(db, user, "public", org)
+    chat = require(
+        db.query(Chat)
+        .filter_by(
+            id=cid, tenant_id=t.id, user_id=user.id, scope="public", application_id=None
+        )
+        .first()
     )
-    return chat, t, ctx
+    return chat, t
 
 
 @router.post("/ai/conversations")
-def create(b: Context, request: Request, user: Actor, db: DB):
-    t, _ = access.scope(db, request, user, b.scope, b.org, b.application)
-    chat = Chat(
-        user_id=user.id, tenant_id=t.id, scope=b.scope, application_id=b.application
-    )
+def create(b: Context, user: Actor, db: DB):
+    t = access.scope(db, user, b.scope, b.org)
+    chat = Chat(user_id=user.id, tenant_id=t.id, scope=b.scope, application_id=None)
     db.add(chat)
     db.commit()
     return {"id": chat.id}
@@ -102,18 +99,16 @@ def create(b: Context, request: Request, user: Actor, db: DB):
 
 @router.get("/ai/conversations")
 def conversations(
-    request: Request,
     user: Actor,
     db: DB,
     scope: Scope,
     org: Org,
-    application: int | None = None,
     page: Page = 1,
     q: str = Query("", max_length=90),
 ):
-    t, _ = access.scope(db, request, user, scope, org, application)
+    t = access.scope(db, user, scope, org)
     query = db.query(Chat).filter_by(
-        user_id=user.id, tenant_id=t.id, scope=scope, application_id=application
+        user_id=user.id, tenant_id=t.id, scope=scope, application_id=None
     )
     return [
         {"id": c.id, "title": c.title, "updated": c.updated}
@@ -125,22 +120,22 @@ def conversations(
 
 
 @router.patch("/ai/conversations/{cid}")
-def rename(cid: UUID, b: Rename, request: Request, user: Actor, db: DB):
-    owned(db, request, user, cid)[0].title = b.title.strip()
+def rename(cid: UUID, org: Org, b: Rename, user: Actor, db: DB):
+    owned(db, user, cid, org)[0].title = b.title.strip()
     db.commit()
     return {"ok": True}
 
 
 @router.delete("/ai/conversations/{cid}")
-def remove(cid: UUID, request: Request, user: Actor, db: DB):
-    db.delete(owned(db, request, user, cid)[0])
+def remove(cid: UUID, org: Org, user: Actor, db: DB):
+    db.delete(owned(db, user, cid, org)[0])
     db.commit()
     return {"ok": True}
 
 
 @router.get("/ai/conversations/{cid}")
-def history(cid: UUID, request: Request, user: Actor, db: DB, page: Page = 1):
-    chat, t, ctx = owned(db, request, user, cid)
+def history(cid: UUID, org: Org, user: Actor, db: DB, page: Page = 1):
+    chat, t = owned(db, user, cid, org)
     turns = (
         db.query(Turn)
         .filter_by(chat_id=chat.id)
@@ -158,23 +153,33 @@ def history(cid: UUID, request: Request, user: Actor, db: DB, page: Page = 1):
     ):
         references[citation.turn_id].append(citation.passage_id)
     ids = {pid for values in references.values() for pid in values}
-    allowed = {UUID(s["id"]): s for s in access.resolve(db, t, ctx, user, list(ids))}
+    allowed = {UUID(s["id"]): s for s in access.resolve(db, t, user, list(ids))}
     result = []
     for m in reversed(turns):
         sources = [allowed[key] for key in references[m.id] if key in allowed]
-        extra = assistant.history_record(db, t, ctx, user, m)
+        extra = assistant.history_record(db, t, user, m)
         valid = len(sources) == m.sources and extra is not None
+        answer = m.answer
+        if (
+            valid
+            and sources
+            and any(s["excerpt"] in answer and len(s["excerpt"]) > 320 for s in sources)
+        ):
+            answer = assistant.rules.extract(
+                m.question, sources, assistant.rules.analyze(m.question)
+            )
         result.append(
             {
                 "id": m.id,
                 "question": m.question,
                 "created": m.created,
                 "provider": m.provider,
+                "clarify": bool(valid and (m.record_context or {}).get("clarify")),
                 "helpful": m.helpful,
-                "answer": m.answer
+                "answer": answer
                 if valid
                 else "The original sources are no longer available.",
-                "sources": sources if valid else [],
+                "sources": [assistant.compact(s) for s in sources] if valid else [],
                 **(extra if valid else {}),
             }
         )
@@ -182,9 +187,9 @@ def history(cid: UUID, request: Request, user: Actor, db: DB, page: Page = 1):
 
 
 @router.post("/ai/messages/{mid}/feedback")
-def feedback(mid: UUID, b: Feedback, request: Request, user: Actor, db: DB):
+def feedback(mid: UUID, org: Org, b: Feedback, user: Actor, db: DB):
     m = require(db.get(Turn, mid))
-    owned(db, request, user, m.chat_id)
+    owned(db, user, m.chat_id, org)
     m.helpful = b.helpful
     db.commit()
     return {"ok": True}
@@ -193,42 +198,27 @@ def feedback(mid: UUID, b: Feedback, request: Request, user: Actor, db: DB):
 @router.get("/ai/sources/{pid}")
 def source(
     pid: UUID,
-    request: Request,
     user: Visitor,
     db: DB,
     org: Org,
     scope: Scope,
-    application: int | None = None,
 ):
-    t, ctx = access.scope(db, request, user, scope, org, application)
-    item = require(access.resolve(db, t, ctx, user, [pid]))[0]
-    passage = db.get(P, pid)
-    if passage.attachment_id:
-        from app.api.exchange import MIME, extension
-
-        item.update(
-            preview=f"/api/exchange/mine/{application}/files/{passage.attachment_id}",
-            mime=MIME[extension(item["title"])],
-        )
-    elif scope == "internal":
-        v = db.get(V, passage.version_id)
-        item.update(
-            preview=f"/api/organizations/{t.organization_id}/documents/{passage.document_id}/preview",
-            mime=v.content_type,
-            filename=v.filename,
-        )
-    else:
-        item.update(reader="/explore/documents/" + passage.document_id)
-    return item
+    t = access.scope(db, user, scope, org)
+    item = require(access.resolve(db, t, user, [pid]))[0]
+    return {
+        **assistant.compact(item),
+        "excerpt": item["excerpt"],
+        "reader": "/explore/documents/" + item["document"],
+    }
 
 
 slots = asyncio.Semaphore(4)
 
 
 @router.post("/ai/stream")
-def stream(b: Ask, request: Request, user: Visitor, db: DB):
+def stream(b: Ask, user: Visitor, db: DB):
     uid = user.id if user else None
-    assistant.target(db, request, uid, b)
+    assistant.target(db, uid, b)
     db.rollback()
     if slots.locked():
         raise HTTPException(429, "Assistant busy. Retry shortly.")
@@ -236,7 +226,7 @@ def stream(b: Ask, request: Request, user: Visitor, db: DB):
     async def events():
         async with slots:
             try:
-                async for event in assistant.run(request, uid, b):
+                async for event in assistant.run(uid, b):
                     yield json.dumps(event) + "\n"
             except Exception as exc:  # noqa: BLE001 - isolate failure and never expose exception text
                 logging.getLogger("trustdesk.ai").warning(
@@ -247,7 +237,7 @@ def stream(b: Ask, request: Request, user: Visitor, db: DB):
                         {
                             "error": exc.detail
                             if isinstance(exc, HTTPException)
-                            else "Database lookup failed. Please retry."
+                            else "Information is temporarily unavailable. Please retry."
                             if isinstance(exc, SQLAlchemyError)
                             else "Assistant unavailable. Please retry."
                         }
@@ -281,7 +271,10 @@ def knowledge(
     )
     rows = (
         visible_documents(db, a)
-        .filter(D.origin == "member")
+        .join(Tenant, Tenant.id == D.tenant_id)
+        .filter(
+            access.public_documents(True), D.organization_id == a.tenant.organization_id
+        )
         .add_entity(V)
         .add_entity(K)
         .options(defer(K.pending_pages))
@@ -360,7 +353,16 @@ def manage(
     ],
 ):
     d = get_tenant_document(db, access=a, document_id=did)
-    require(d.origin == "member")
+    require(
+        db.query(D.id)
+        .join(Tenant, Tenant.id == D.tenant_id)
+        .filter(
+            D.id == d.id,
+            access.public_documents(True),
+            D.organization_id == a.tenant.organization_id,
+        )
+        .first()
+    )
     k = index.enqueue(db, d.id)
     v = db.get(V, d.current_version_id) if d.current_version_id else None
     if action == "exclude":
