@@ -85,6 +85,7 @@ class Passage(Record, Base):
 
 
 class Chat(Record, Base):
+    __table_args__=(Index("ai_chat_history","tenant_id","user_id","scope","updated"),)
     __tablename__ = "ai_conversations"
     tenant_id = ref("tenants", nullable=False, index=True)
     user_id = ref("users", nullable=False, index=True)
