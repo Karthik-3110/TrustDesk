@@ -7,7 +7,7 @@ from document_helpers import draft, pdf, publish, upload
 
 from app.db.ai import Knowledge, Passage
 from app.db.database import SessionLocal
-from app.db.models import Document, Membership, Tenant
+from app.db.models import Document, Tenant
 from app.services.ai import index, models, providers, retrieval, router
 
 CHAT = "/api/ai/conversations"
@@ -36,6 +36,10 @@ def seed(workspace, title, body, public=True):
     )
     assert res.is_success, res.text
     did = res.json()["document_id"]
+    if not public:
+        with SessionLocal() as db:
+            assert not db.query(Knowledge).filter_by(document_id=did).first()
+        return did, None
     return did, process(document_id=did)
 
 
@@ -107,7 +111,7 @@ def test_public(workspace, monkeypatch):
     )
     g.generate.assert_awaited()
     a.generate.return_value = ("{}", 5)
-    assert ask(api, {**b, "consent": True})["answer"] == router.UNVERIFIED
+    assert ask(api, {**b, "consent": True})["answer"] == TEXT + " [1]"
     for p in (a, g):
         assert p.generate.await_count == 3
     assert ask(api, b)["provider"] == "excerpts"
@@ -124,13 +128,20 @@ def test_public(workspace, monkeypatch):
     assert api.post(STREAM, json={**b, "question": QUESTION}).status_code == 404
 
 
-def test_internal(workspace):
+def test_public_history(workspace):
     api, h, org = workspace
-    did, pid = seed(workspace, "Staff", TEXT, False)
-    b = {"org": org["organization_id"], "scope": "internal"}
+    seed(workspace, "Staff", "Private staff information.", False)
+    did, pid = seed(workspace, "Leave", TEXT)
+    b = {"org": org["organization_id"], "scope": "public"}
+    for scope in ("internal", "personal", "global"):
+        invalid = {**b, "scope": scope}
+        assert api.post(CHAT, json=invalid, headers=h["member"]).status_code == 422
+        assert (
+            api.post(STREAM, json={**invalid, "question": QUESTION}).status_code == 422
+        )
     member = h["member"]
     cid = api.post(CHAT, json=b, headers=member).json()["id"]
-    path = CHAT + "/" + cid
+    path = CHAT + "/" + cid + "?org=" + b["org"]
     assert api.patch(path, headers=member, json={"title": "Leave search"}).is_success
     assert (
         api.get(CHAT, params={**b, "q": "Leave"}, headers=member).json()[0]["id"] == cid
@@ -138,30 +149,19 @@ def test_internal(workspace):
     result = ask(api, {**b, "chat": cid}, member)
     assert api.get(path, headers=member).json()[0]["answer"] == result["answer"]
     assert result["sources"][0]["id"] == str(pid)
-    assert (
-        api.get(
-            result["sources"][0]["link"], params={**b, "scope": "public"}
-        ).status_code
-        == 404
-    )
-    preview = api.get(result["sources"][0]["link"], params=b, headers=member).json()[
-        "preview"
-    ]
-    assert api.get(preview, headers=member).is_success
+    assert "excerpt" not in result["sources"][0]
+    assert api.get(result["sources"][0]["link"], params=b).json()["excerpt"] == TEXT
     assert api.get(path, headers=h["owner"]).status_code == 404
     assert api.post(
-        "/api/ai/messages/" + result["id"] + "/feedback",
+        "/api/ai/messages/" + result["id"] + "/feedback?org=" + b["org"],
         headers=member,
         json={"helpful": True},
     ).is_success
     with SessionLocal.begin() as db:
         db.get(Document, did).archived = True
     assert not api.get(path, headers=member).json()[0]["sources"]
-    with SessionLocal.begin() as db:
-        db.query(Membership).filter_by(
-            tenant_id=org["tenant_id"], role="member"
-        ).one().status = "suspended"
-    assert api.get(path, headers=member).status_code == 403
+    assert api.delete(path, headers=member).is_success
+    assert api.get(path, headers=member).status_code == 404
 
 
 def test_personal(flow, workspace):
@@ -173,30 +173,11 @@ def test_personal(flow, workspace):
         "scope": "personal",
         "application": int(mine.split("/")[-1]),
     }
-    c(CHAT, "stranger", b, 404)
-    b["chat"] = c(CHAT, "guest", b)["id"]
-    assert "Resume" in ask(api, b, h["guest"], "What is missing?")["answer"]
-    assert (
-        ask(api, b, h["guest"], "What is my application status?")["provider"]
-        == "database"
-    )
+    assert api.post(CHAT, json=b, headers=h["guest"]).status_code == 422
     upload(c, mine)
     d = c(mine, "guest")["files"][0]
-    pid = process(attachment_id=d["id"])
-    assert ask(api, b, h["guest"])["sources"][0]["id"] == str(pid)
-    preview = api.get(
-        "/api/ai/sources/" + str(pid), params=b, headers=h["guest"]
-    ).json()["preview"]
-    assert api.get(preview, headers=h["guest"]).is_success
-    assert (
-        api.get(
-            "/api/ai/sources/" + str(pid), params=b, headers=h["stranger"]
-        ).status_code
-        == 404
-    )
-    path = CHAT + "/" + b["chat"]
-    assert api.delete(path, headers=h["guest"]).is_success
-    assert api.get(path, headers=h["guest"]).status_code == 404
+    with SessionLocal() as db:
+        assert not db.query(Knowledge).filter_by(attachment_id=d["id"]).first()
 
 
 def test_rules(monkeypatch):
@@ -359,6 +340,7 @@ def test_retry_and_lease(workspace, monkeypatch):
 
 
 def test_cooldown(monkeypatch):
+    monkeypatch.setenv("GROQ_CONTEXT", "4096")
     p = providers.Provider("groq", "mock", 4096)
     monkeypatch.setenv("GROQ_API_KEY", "mock")
     assert p.available() and not p.fits("x" * 5000)
@@ -416,3 +398,34 @@ def test_official_sdk_streams(monkeypatch):
         await providers.close()
 
     asyncio.run(run())
+
+
+def test_claim_integrity_and_local_format():
+    quote = "Alex is required to submit 2 files before May unless exempt."
+    source = {"title": "Notice", "excerpt": quote, "document": "d"}
+
+    def verify(line):
+        return router.verify(
+            json.dumps({"claims": [{"source": 1, "quote": quote, "statement": line}]}),
+            [source],
+            "SIMPLE_FACT",
+        )
+
+    assert verify(quote.replace("is required to", "must"))
+    for old, new in [
+        ("Alex", "Sam"),
+        ("2", "3"),
+        ("May", "June"),
+        ("unless exempt", ""),
+        ("required", "not required"),
+        ("before", "after"),
+    ]:
+        assert not verify(quote.replace(old, new))
+    source["excerpt"] = (
+        "Page 1 of 10\\n"
+        + quote
+        + " "
+        + quote
+        + " Contact info@example.org. Other news."
+    )
+    assert router.extract("How many files?", [source], "SIMPLE_FACT") == quote + " [1]"
