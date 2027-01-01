@@ -236,7 +236,9 @@ def conflict(sources):
 
 def sentences(source):
     for line in re.split(r"(?<=[.!?])\s+|\n", source["excerpt"].strip()):
-        line = line.strip()
+        line = line.strip().lstrip("\u2022 ").strip()
+        if line.startswith(("{", "[{")) or re.search(r"(?i)^(?:mobile|phone|address|fax)\s*:",line):
+            continue
         if (
             5 <= len(line) <= 320
             and not re.search(
@@ -263,11 +265,18 @@ def canonical(line):
         ("no more than", "at most"),
         ("a maximum of", "at most"),
         ("prior to", "before"),
+        ("no later than", "by"),
+        ("is mandatory for", "is required for"),
+        ("are allowed to", "may"),
+        ("is allowed to", "may"),
+        ("in the event that", "if"),
+        ("each year", "annually"),
+        ("per year", "annually"),
         ("in order to", "to"),
         ("is prohibited from", "is barred from"),
     ]:
         line = re.sub(r"\b" + phrase + r"\b", replacement, line)
-    return " ".join(line.removesuffix(".").split())
+    return " ".join(line.strip().removesuffix(".").split())
 
 
 def format_lines(lines, sources, intent):
@@ -314,7 +323,7 @@ def verify(raw, sources, intent, question=""):
                 or canonical(statement) != canonical(quote)
             ):
                 return
-            if (i, statement) not in lines:
+            if not any(canonical(statement)==canonical(existing) for _,existing in lines):
                 lines.append((i, statement))
         if question and intent in {"SIMPLE_FACT", "POLICY_QUESTION"}:
             terms = words(question)
@@ -359,7 +368,7 @@ def words(text):
         "please",
         "simple",
         "word",
-        "mentioned",
+        "mentioned","latest","can","him","there","them",
         "these",
         "two",
         "give",
@@ -369,7 +378,8 @@ def words(text):
 
 
 def extract(question, sources, intent):
-    terms = words(question)
+    from app.services.ai.records import normalize
+    terms = words(normalize(question))
     if "eligibility" in terms:
         terms.update(["minimum", "cgpa", "eligible", "qualification", "require"])
     focus = set()
@@ -393,21 +403,19 @@ def extract(question, sources, intent):
         )
     if terms & {"certification", "certificate", "certified"}:
         focus.update(["certificate", "certification", "certified", "credential"])
+    if "experience" in terms:
+        focus.update(["experience","worked","work","employment","career","internship","engineer","developer"])
     broad = intent in (
         "SUMMARIZATION",
         "MULTI_DOCUMENT_COMPARISON",
         "DOCUMENT_SEARCH",
     ) or re.search(r"tell me about|explain|summari", question, re.IGNORECASE)
-    person = re.search(r"\btell me about ([\w-]+)[.?! ]*$", question, re.IGNORECASE)
+    if terms and terms <= {"policy","policie","notice","handbook"}:
+        broad = True
     ranked = []
     seen = set()
     for i, s in enumerate(sources, 1):
-        if (
-            person
-            and person[1].casefold() not in (s["title"] + " " + s["excerpt"]).casefold()
-        ):
-            continue
-        heading = ""
+        heading = s.get("section") or ""
         for line in sentences(s):
             if (
                 line.endswith(":")
@@ -418,6 +426,8 @@ def extract(question, sources, intent):
                 heading = line
                 continue
             key = " ".join(line.lower().split())
+            if intent=="MULTI_DOCUMENT_COMPARISON":
+                key=(key,s["document"])
             tokens = words(line)
             if key in seen or not tokens or len(line.split()) < 2 and not heading:
                 continue
