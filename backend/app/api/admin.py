@@ -296,7 +296,7 @@ def admin_remove_member_endpoint(
 @router.get("/overview")
 def overview(db: DB):
     return {
-        "accept_requests": db.get(PlatformSettings, 1).accept_requests,
+        "accept_requests": onboarding_service.registration_available(db),
         "organizations": db.query(Tenant).count(),
         "pending": db.query(OrganizationRequest)
         .filter(
@@ -433,4 +433,4 @@ def update_settings(
         details={"accept_requests": accept_requests, "actor": "superadmin"},
     )
     db.commit()
-    return {"accept_requests": accept_requests}
+    return {"accept_requests": onboarding_service.registration_available(db)}
