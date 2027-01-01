@@ -21,7 +21,6 @@ const PublicDocumentReaderPage = lazyPage(() => import('../pages/public/PublicDo
 const Login = lazyPage(() => import('../pages/auth/Login'), 'Login')
 const Register = lazyPage(() => import('../pages/auth/Register'), 'Register')
 const ForgotPassword = lazyPage(() => import('../pages/auth/ForgotPassword'), 'ForgotPassword')
-const Assistant = lazyPage(() => import('../features/ai/Assistant'), 'Assistant')
 const Knowledge = lazyPage(() => import('../features/ai/Dashboards'), 'Knowledge')
 const OrganizationPage = lazyPage(() => import('../pages/organization/OrganizationPage'), 'OrganizationPage')
 const OrganizationDocumentsPage = lazyPage(() => import('../pages/organization/OrganizationDocumentsPage'), 'OrganizationDocumentsPage')
@@ -33,7 +32,6 @@ const OutsiderPage = lazyPage(() => import('../pages/outsider/OutsiderPage'), 'O
 const ProfilePage = lazyPage(() => import('../pages/profile/ProfilePage'), 'ProfilePage')
 const SuperAdminEntryPage = lazyPage(() => import('../pages/superadmin/SuperAdminEntryPage'), 'SuperAdminEntryPage')
 const SuperAdminDashboardPage = lazyPage(() => import('../pages/superadmin/SuperAdminDashboardPage'), 'SuperAdminDashboardPage')
-const LibraryAssistant = lazyPage(() => import('../pages/public/LibraryAssistant'), 'LibraryAssistant')
 const PublicSettings = lazyPage(() => import('../pages/organization/PublicSettings'), 'PublicSettings')
 const Directory = lazyPage(() => import('../features/exchange/Lists'), 'Directory')
 const Requests = lazyPage(() => import('../features/exchange/Builder'), 'Requests')
@@ -126,7 +124,7 @@ export function AppRoutes() {
               <Routes>
                 <Route path="/" element={<LandingPage />} />
                 <Route path="/explore" element={<ExploreOrganizationsPage />} />
-                <Route path="/assistant" element={<LibraryAssistant />} />
+                <Route path="/assistant" element={<Navigate to="/explore" replace />} />
                 <Route
                   path="/explore/organizations/:slug"
                   element={<PublicOrganizationPage />}
@@ -154,7 +152,7 @@ export function AppRoutes() {
                 <Route path="/my-submissions" element={account(<Directory mode="mine"/>)} />
                 <Route path="/my-submissions/:id" element={account(<Application/>)} />
                 <Route path="/notifications" element={account(<Notices/>)} />
-                <Route path="/organization/assistant" element={workspace(<div className="page"><Assistant org={org?.organization_id}/></div>)} />
+                <Route path="/organization/assistant" element={<Navigate to="/explore" replace />} />
                 <Route path="/organization/knowledge" element={workspace(<Knowledge org={org?.organization_id}/>,['admin','owner'])} />
                 <Route path="/organization/requests" element={workspace(<Directory mode="requests"/>,['owner','admin','document_manager'])} />
                 <Route path="/organization/requests/:id" element={workspace(<Requests/>,['owner','admin','document_manager'])} />
