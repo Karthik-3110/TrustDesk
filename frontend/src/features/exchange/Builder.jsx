@@ -121,7 +121,7 @@ const blank = {
   visibility: 'PRIVATE',
   requirements: [],
 }
-const steps = ['Basic information', 'Documents', 'Access', 'Preview']
+const steps = ['Basic information', 'Documents', 'Preview']
 export function Requests() {
   const { id } = useParams(),
     { activeOrganization: org } = useOrganization(),
@@ -193,7 +193,7 @@ export function Requests() {
   return (
     <section className="page stack">
       <Link className="link" to="/organization/requests">
-        ← Document Requests
+        ← Requests
       </Link>
       <h1>Request preview</h1>
       <Preview r={r} />
@@ -352,8 +352,9 @@ function Builder({ org, path, r, limits, close }) {
   }
   const payload = {
     ...p,
-    requirements: docs.map(({ autoFormats, ...d }) => ({
+    requirements: docs.map((d) => ({
       ...d,
+      autoFormats: undefined,
       expected_type: resolved(d),
       suggested_type: !d.expected_type && !!resolved(d),
     })),
@@ -437,7 +438,7 @@ function Builder({ org, path, r, limits, close }) {
   function invalid(err) {
     const key = Object.keys(err)[0]
     show(err)
-    go(/^\d|requirements/.test(key) ? 1 : key === 'visibility' ? 2 : 0)
+    go(/^\d|requirements/.test(key) ? 1 : 0)
     setTimeout(() => focusFieldByName(key), 0)
   }
   function save(release) {
@@ -487,7 +488,10 @@ function Builder({ org, path, r, limits, close }) {
           else nav('/organization/requests/' + data.id, { replace: true })
         } catch (err) {
           const { fieldErrors } = extractFieldErrors(err)
-          if (Object.keys(fieldErrors).length) invalid(fieldErrors)
+          if (Object.keys(fieldErrors).length) {
+            invalid(fieldErrors)
+            throw new Error('Check the highlighted fields and try again.')
+          }
           throw err
         }
       },
@@ -526,7 +530,7 @@ function Builder({ org, path, r, limits, close }) {
       <small>
         {org.name} · {org.organization_id}
       </small>
-      <h1>{r ? 'Edit' : 'Create'} document request</h1>
+      <h1>{r ? 'Edit' : 'Create'} request</h1>
       <fieldset disabled={t.busy} className="stack min-w-0">
         <div className="actions">
           {steps.map((x, i) => (
@@ -545,31 +549,49 @@ function Builder({ org, path, r, limits, close }) {
             {field('description', 'Description', 'area')}
             <div className="columns">
               {field('category', 'Category', categories)}
-              {field('department', 'Department', 'text', null, 120)}
-              {field('contact', 'Contact email', 'email')}
-            </div>
-            {field('instructions', 'Applicant instructions', 'area')}
-            <div className="columns">
-              {field('start', 'Start (optional)', 'datetime-local')}
               {field('deadline', 'Submission deadline', 'datetime-local')}
-              {field(
-                'capacity',
-                'Maximum submissions (optional)',
-                'number',
-                null,
-                1000000,
-              )}
             </div>
-            {field('resubmit', 'Allow resubmission', 'checkbox')}
-            {p.resubmit &&
-              field(
-                'attempts',
-                'Maximum attempts (optional)',
-                'number',
-                null,
-                100,
-              )}
-            {field('withdrawal', 'Allow withdrawal', 'checkbox')}
+            {field('visibility', 'Visibility', ['PRIVATE', 'PUBLIC'])}
+            <p>
+              {p.visibility === 'PRIVATE'
+                ? 'Invite verified recipients by email after publication.'
+                : 'Visible to everyone through your verified public profile. Applicants must sign in.'}
+            </p>
+            <details
+              open={
+                !!(
+                  errors.contact ||
+                  errors.capacity ||
+                  errors.attempts ||
+                  errors.start
+                )
+              }
+            >
+              <summary>Advanced settings</summary>
+              <div className="stack mt-3">
+                {field('department', 'Department', 'text', null, 120)}
+                {field('contact', 'Contact email', 'email')}
+                {field('instructions', 'Applicant instructions', 'area')}
+                {field('start', 'Start (optional)', 'datetime-local')}
+                {field(
+                  'capacity',
+                  'Maximum submissions (optional)',
+                  'number',
+                  null,
+                  1000000,
+                )}
+              </div>
+              {field('resubmit', 'Allow resubmission', 'checkbox')}
+              {p.resubmit &&
+                field(
+                  'attempts',
+                  'Maximum attempts (optional)',
+                  'number',
+                  null,
+                  100,
+                )}
+              {field('withdrawal', 'Allow withdrawal', 'checkbox')}
+            </details>
           </div>
         )}
         {step === 1 && (
@@ -695,16 +717,6 @@ function Builder({ org, path, r, limits, close }) {
           </>
         )}
         {step === 2 && (
-          <div className="panel stack">
-            {field('visibility', 'Visibility', ['PRIVATE', 'PUBLIC'])}
-            <p>
-              {p.visibility === 'PRIVATE'
-                ? 'Invite verified recipients by email after publication.'
-                : 'Visible to everyone through your verified public profile. Applicants must sign in.'}
-            </p>
-          </div>
-        )}
-        {step === 3 && (
           <>
             <Preview
               r={{
@@ -729,7 +741,7 @@ function Builder({ org, path, r, limits, close }) {
           <button className="btn" onClick={() => save(false)}>
             Save as Draft
           </button>
-          {step === 3 ? (
+          {step === 2 ? (
             <button className="btn primary" onClick={() => save(true)}>
               Publish Request
             </button>
