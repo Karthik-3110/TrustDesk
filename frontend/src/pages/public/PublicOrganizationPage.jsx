@@ -1,4 +1,4 @@
-import {Assistant} from '../../features/ai/Assistant'
+import { lazy, Suspense } from 'react'
 import {Directory} from '../../features/exchange/Lists'
 import {useResource} from '../../hooks/useResource'
 import { Report } from '../Workspaces'
@@ -22,8 +22,13 @@ import {
 } from '../../services/api/public'
 import { Button } from '../../components/ui/Button'
 
+const Assistant=lazy(()=>import('../../features/ai/Assistant'))
 export function PublicOrganizationPage() {
-  const { slug } = useParams()
+  const {slug}=useParams()
+  const {user,firebaseUser,isAuthenticated}=useAuth()
+  return <Profile key={[slug,isAuthenticated,user?.id,firebaseUser?.uid].join('/')} slug={slug}/>
+}
+function Profile({slug}) {
   const [tab,choose]=useState('Overview')
   const requests=useResource('/api/exchange/available?org='+encodeURIComponent(slug))
   const { isAuthenticated } = useAuth()
@@ -137,7 +142,7 @@ export function PublicOrganizationPage() {
               <Building2 className="h-7 w-7" />
             </div>
           )}
-          <div className="space-y-1.5">
+          <div className="min-w-0 space-y-1.5 [overflow-wrap:anywhere]">
             <h1 className="text-2xl font-bold text-ink">{org.name}</h1>
             <p className="text-xs text-muted">
               {org.industry} ·{' '}
@@ -180,7 +185,7 @@ export function PublicOrganizationPage() {
         Verified organization / {org.organization_type}
       </p>
       <div className="actions">{['Overview','Public Documents','Open Requests','Ask AI'].map(x=><button key={x} className={'btn '+(x===tab?'primary':'')} onClick={()=>choose(x)}>{x}{x==='Open Requests'&&requests.data?' ('+requests.data.total+')':''}</button>)}</div>
-      {tab==='Ask AI'&&<Assistant scope="public" org={org.organization_id} key={org.organization_id}/>}
+      {tab==='Ask AI'&&<Suspense fallback={<p role="status">Opening chat...</p>}><Assistant profile={org} requests={requests.data?.total} latest={docs[0]} /></Suspense>}
       {tab==='Open Requests'&&<Directory slug={slug}/>}
       <div className="space-y-4" hidden={tab!=='Overview'}>
       {isAuthenticated && <Report slug={slug} />}
