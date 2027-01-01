@@ -14,7 +14,6 @@ import {
   Users,
   Settings2,
   LayoutDashboard,
-  MessagesSquare,
   UserCircle,
   Building2,
   Send,
@@ -76,7 +75,6 @@ export function Navbar() {
           {toggle}
           <nav className={open ? 'opened' : ''}>
             <NavLink to="/explore">Explore organizations</NavLink>
-            <NavLink to="/assistant">Library assistant</NavLink>
           </nav>
           <div className="actions">
             {theme}
@@ -127,7 +125,6 @@ export function Navbar() {
         {link('/organization', 'Dashboard', LayoutDashboard)}
         {org?.permissions?.includes('requests.read') && link('/organization/requests','Document Requests',Files)}
         {org?.permissions?.includes('submissions.read') && link('/organization/incoming','Incoming Submissions',Inbox)}
-        {org && link('/organization/assistant', 'AI Assistant', MessagesSquare)}
         {org && ['owner','admin'].includes(org.role) && link('/organization/knowledge', 'Knowledge Base', Files)}
         {org && link('/organization/documents', 'Documents', Files)}
         {org &&
@@ -148,7 +145,6 @@ export function Navbar() {
         {link('/requests', 'Applications', Building2)}
         <small>Public library</small>
         {link('/explore', 'Explore organizations', Globe2)}
-        {link('/assistant', 'Library assistant', MessagesSquare)}
         {link('/outsider', 'Direct uploads', Send)}
         <small>Account</small>
         {link('/profile', 'Profile', UserCircle)}
