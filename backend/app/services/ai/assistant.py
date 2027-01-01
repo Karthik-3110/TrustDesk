@@ -2,67 +2,31 @@ import asyncio
 import json
 import logging
 import re
-from time import monotonic
+from time import perf_counter
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func
 
-from app.api import exchange
 from app.core.config import settings
-from app.db.ai import Chat, Citation, Decision, Knowledge, Passage, Turn, Usage
+from app.db.ai import Chat, Citation, Decision, Knowledge, Turn, Usage
 from app.db.database import SessionLocal
-from app.db.models import Attachment, Document, Tenant, User
+from app.db.models import Document, Tenant, User
 from app.services.ai import access, models, records, retrieval
 from app.services.ai import router as rules
 from app.services.ai.access import require
 from app.services.ai.index import now
-from app.services.document_service import visible_documents
 from app.services.public_library_service import _public_doc_filter
 
 
-def application_answer(db, ctx, intent):
-    r, s = ctx
-    data = exchange.detail(db, r, s)
-    files = [d for d in data["files"] if d["current"]]
-    lines = [f"Application {data['code']} · {s.status.replace('_', ' ').title()}"]
-    if intent == "MISSING_DOCUMENTS":
-        missing = [
-            item["name"]
-            for i, item in enumerate(data["spec"]["requirements"])
-            if item["required"] and not any(d["requirement"] == i for d in files)
-        ]
-        lines += ["Missing required files — " + (", ".join(missing) or "None")]
-    elif intent == "ACCEPTED_DOCUMENTS":
-        lines += [
-            "Accepted files — "
-            + (
-                ", ".join(d["filename"] for d in files if d["decision"] == "ACCEPTED")
-                or "None"
-            )
-        ]
-    elif intent in ("REVIEWER_FEEDBACK", "APPLICATION_HISTORY"):
-        entries = [
-            f"{e['at']:%Y-%m-%d} · {e['action']} {e['feedback']}"
-            for e in data["history"]
-            if intent == "APPLICATION_HISTORY" or e["feedback"]
-        ]
-        lines += entries[-25:] or ["No reviewer comments recorded."]
-    if intent not in ("APPLICATION_HISTORY", "ACCEPTED_DOCUMENTS", "DEADLINE"):
-        lines += [
-            f"{d['filename']} · {d['decision'].replace('_', ' ')} {d['feedback']}"
-            for d in files
-        ]
-    if r.deadline:
-        lines.append("Application deadline — " + r.deadline.isoformat())
-    if s.correction_due:
-        lines.append("Correction deadline — " + s.correction_due.isoformat())
-    return "\n\n".join(lines)
+def compact(s):
+    return {
+        key: s[key] for key in ("id", "document", "title", "version", "page", "link")
+    }
 
 
-def target(db, request, uid, b):
+def target(db, uid, b):
     user = require(db.get(User, uid)) if uid else None
-    t, ctx = access.scope(db, request, user, b.scope, b.org, b.application)
+    t = access.scope(db, user, b.scope, b.org)
     chat = None
     if uid:
         chat = require(
@@ -71,23 +35,23 @@ def target(db, request, uid, b):
                 id=b.chat,
                 user_id=uid,
                 tenant_id=t.id,
-                application_id=b.application,
+                application_id=None,
                 scope=b.scope,
             )
             .first()
         )
     else:
         require(b.scope == "public" and b.chat is None)
-    return t, ctx, user, chat
+    return t, user, chat
 
 
-def read(request, uid, b, operation):
+def read(uid, b, operation):
     with SessionLocal() as db:
-        t, ctx, user, chat = target(db, request, uid, b)
-        return operation(db, t, ctx, user, chat)
+        t, user, chat = target(db, uid, b)
+        return operation(db, t, user, chat)
 
 
-def previous(db, t, ctx, user, chat):
+def previous(db, t, user, chat):
     if chat:
         last = (
             db.query(Turn)
@@ -100,70 +64,53 @@ def previous(db, t, ctx, user, chat):
                 i for (i,) in db.query(Citation.passage_id).filter_by(turn_id=last.id)
             ]
             selected = (last.record_context or {}).get("selected")
-            if len(ids) == last.sources == len(access.resolve(db, t, ctx, user, ids)):
-                return last.question, selected
-    return "", None
+            current = access.resolve(db, t, user, ids)
+            if len(ids) == last.sources == len(current) and (
+                not selected
+                or records.visible(db, t).filter(records.Request.id == selected).first()
+            ):
+                docs = {s["document"] for s in current}
+                return (
+                    last.question,
+                    selected,
+                    next(iter(docs)) if len(docs) == 1 else None,
+                )
+    return "", None, None
 
 
-def pending(db, t, ctx, user, personal):
-    if personal:
-        q = (
-            db.query(Knowledge)
-            .join(Attachment, Attachment.id == Knowledge.attachment_id)
-            .filter(
-                Attachment.submission_id == ctx[1].id,
-                Attachment.current,
-                Attachment.security.in_(exchange.CLEAR),
+def lookup(db, t, user, chat, question, vector, document, stats):
+    rankings = retrieval.search(
+        db, t, user, question, vector, document=document, stats=stats
+    )
+    keys = retrieval.fusion(*rankings)
+    candidates = access.resolve(db, t, user, keys)
+    stats.update(semantic=len(rankings[0]), keyword=len(rankings[1]), rrf=len(keys))
+    if not candidates:
+        statuses = set(
+            db.scalars(
+                db.query(Knowledge.status)
+                .join(Document, Document.id == Knowledge.document_id)
+                .join(Tenant, Tenant.id == Document.tenant_id)
+                .filter(
+                    Document.tenant_id == t.id,
+                    ~Knowledge.excluded,
+                    _public_doc_filter(is_authenticated=user is not None),
+                )
+                .distinct()
+                .statement
             )
+        )
+        stats.update(
+            pending=bool(statuses & {"QUEUED", "PROCESSING", "OUTDATED"}),
+            indexed="READY" in statuses,
         )
     else:
-        q = (
-            db.query(Knowledge)
-            .join(Document, Document.id == Knowledge.document_id)
-            .filter(
-                Document.tenant_id == t.id,
-                ~Document.archived,
-                Document.scan_status == "safe",
-                Document.origin == "member",
-            )
-        )
-        if ctx and not isinstance(ctx, tuple):
-            q = q.filter(
-                Document.id.in_(
-                    visible_documents(db, ctx).with_entities(Document.id).statement
-                )
-            )
-        else:
-            q = q.join(Tenant, Tenant.id == Document.tenant_id).filter(
-                _public_doc_filter(is_authenticated=user is not None)
-            )
-    return bool(
-        q.filter(
-            ~Knowledge.excluded,
-            Knowledge.status.in_(["QUEUED", "PROCESSING", "OUTDATED"]),
-        ).first()
-    )
-
-
-def lookup(db, t, ctx, user, chat, question, vector, personal, stats):
-    rankings = retrieval.search(db, t, ctx, user, personal, question, vector)
-    keys = retrieval.fusion(*rankings)
-    candidates = access.resolve(db, t, ctx, user, keys)
-    stats.update(
-        semantic=len(rankings[0]),
-        keyword=len(rankings[1]),
-        rrf=len(keys),
-        indexed=access.authorized(db, t, ctx, user, personal)
-        .with_entities(func.count(func.distinct(Passage.index_id)))
-        .scalar(),
-    )
-    if not candidates:
-        stats["pending"] = pending(db, t, ctx, user, personal)
+        stats["indexed"] = True
     return candidates, set(map(str, rankings[1]))
 
 
-def refresh(db, t, ctx, user, sources):
-    current = access.resolve(db, t, ctx, user, [UUID(s["id"]) for s in sources])
+def refresh(db, t, user, sources):
+    current = access.resolve(db, t, user, [UUID(s["id"]) for s in sources])
     if current != sources:
         raise HTTPException(409, "Source access changed. Please ask again.")
 
@@ -180,20 +127,17 @@ def public_fields(record):
     }
 
 
-def history_record(db, t, ctx, user, m):
+def history_record(db, t, user, m):
     ref = m.record_context
     if not ref or not ref.get("topics"):
         return {}
-    current = records.answer(
-        db, t, ctx, user, m.question, ref["topics"], ref.get("prior")
-    )
+    current = records.answer(db, t, user, m.question, ref["topics"], ref.get("prior"))
     if fingerprint(current) == ref["digest"]:
         return public_fields(current)
     return None
 
 
 def save(
-    request,
     uid,
     b,
     intent,
@@ -210,11 +154,11 @@ def save(
     prior,
 ):
     with SessionLocal.begin() as db:
-        t, ctx, user, chat = target(db, request, uid, b)
-        refresh(db, t, ctx, user, sources)
-        reference = None
+        t, user, chat = target(db, uid, b)
+        refresh(db, t, user, sources)
+        reference = {"clarify": True} if reason == "CLARIFICATION_REQUIRED" else None
         if record:
-            current = records.answer(db, t, ctx, user, b.question, topics, prior)
+            current = records.answer(db, t, user, b.question, topics, prior)
             if current != record:
                 raise HTTPException(
                     409, "Request information changed. Please ask again."
@@ -226,8 +170,6 @@ def save(
                 "digest": fingerprint(record),
             }
             answer = record["answer"] + ("\n\n" + answer if answer else "")
-        elif route == "database":
-            answer = application_answer(db, ctx, intent)
         stats.update(
             evidence=len(sources) + stats["records"],
             strategy=reason
@@ -240,8 +182,8 @@ def save(
             )
             else {
                 "database": "DATABASE_DIRECT",
-                "combined": "DATABASE_AND_DOCUMENTS",
-                "excerpts": "DOCUMENT_RETRIEVAL",
+                "combined": "COMBINED_RESPONSE",
+                "excerpts": "LOCAL_EXTRACTIVE",
                 "groq": "GROQ_GENERATION",
                 "gemini": "GEMINI_GENERATION",
                 "abstain": "INSUFFICIENT_EVIDENCE",
@@ -261,7 +203,7 @@ def save(
                     {
                         **stats,
                         "intent": intent,
-                        "elapsed_ms": round((monotonic() - started) * 1000),
+                        "elapsed_ms": round((perf_counter() - started) * 1000),
                     }
                 ),
             )
@@ -269,7 +211,7 @@ def save(
             intent=intent,
             route=route,
             reason=reason,
-            latency=monotonic() - started,
+            latency=perf_counter() - started,
             details=details,
         )
         db.add(decision)
@@ -279,7 +221,8 @@ def save(
             "question": b.question,
             "answer": answer,
             "provider": route,
-            "sources": sources,
+            "sources": [compact(s) for s in sources],
+            "clarify": reason == "CLARIFICATION_REQUIRED",
             "created": now().isoformat(),
             **(public_fields(record) if record else {}),
         }
@@ -305,13 +248,17 @@ def save(
         return result
 
 
-async def run(request, uid, b):
-    started = monotonic()
-    yield {"progress": "Understanding your question"}
+async def run(uid, b):
+    started = perf_counter()
     q = b.question
 
     async def fetch(fn):
-        return await asyncio.to_thread(read, request, uid, b, fn)
+        start = perf_counter()
+        result = await asyncio.to_thread(read, uid, b, fn)
+        stats["database_ms"] = round(
+            stats.get("database_ms", 0) + (perf_counter() - start) * 1000, 2
+        )
+        return result
 
     stats = {
         "trace": str(uuid4()),
@@ -326,16 +273,18 @@ async def run(request, uid, b):
         "rrf": 0,
         "reranked": 0,
     }
-    last, selected = await fetch(previous) if uid else (b.previous, b.selected_request)
-    topics = records.intents(q, b.scope, last)
-    intent = topics[0] if topics else rules.analyze(q, b.scope)
+    last, selected, prior_doc = (
+        await fetch(previous) if uid else (b.previous, b.selected_request, None)
+    )
+    document = b.selected_document
+    topics = records.intents(q, last)
+    intent = topics[0] if topics else rules.analyze(q)
     record = None
-    personal = intent in rules.DATABASE
-    if topics and not personal:
+    if topics:
         yield {"progress": "Checking organization records"}
         record = await fetch(
-            lambda db, t, c, u, chat: records.answer(
-                db, t, c, u, b.question, topics, selected
+            lambda db, t, u, chat: records.answer(
+                db, t, u, b.question, topics, selected
             )
         )
         stats.update(
@@ -344,18 +293,18 @@ async def run(request, uid, b):
             knowledge="DATABASE",
             intents=topics,
         )
-    elif personal:
-        stats.update(resolution="MATCHED", records=1, knowledge="DATABASE")
     elif (
         last
+        and last != q
         and re.search(
-            r"\b(it|that|they|those|these|them|also|what about|and the)\b",
+            r"\b(he|she|him|her|his|it|that|they|those|these|them|also|what about|and the|this resume|this document|this notice)\b",
             q,
             re.IGNORECASE,
         )
-        and last != q
     ):
-        q = last[:250] + " " + q
+        document = document or prior_doc
+        if not document:
+            q = last[:180] + " " + q
     mixed = (
         record
         and record["resolution"] != "AMBIGUOUS"
@@ -375,16 +324,25 @@ async def run(request, uid, b):
             q = record["cards"][0]["title"] + " " + q
     sources = []
     degraded = False
-    if not personal and (not record or mixed) and not rules.DANGEROUS.search(q):
-        yield {"progress": "Searching authorized documents"}
+    if (not record or mixed) and not rules.DANGEROUS.search(q):
+        yield {"progress": "Searching public documents"}
         try:
-            vector = await asyncio.to_thread(retrieval.vectorize, q)
+            # Avoid initializing ML runtimes for an empty public library.
+            ready = models.load.cache_info().currsize or await fetch(
+                lambda db, t, u, chat: (
+                    access.authorized(db, t, u).with_entities(Knowledge.id).first()
+                )
+            )
+            start = perf_counter()
+            vector = await asyncio.to_thread(retrieval.vectorize, q) if ready else None
+            stats["embedding_ms"] = round((perf_counter() - start) * 1000, 2)
+            degraded = bool(ready) and vector is None
             candidates, keywords = await fetch(
                 lambda *args: lookup(
                     *args,
                     q,
                     vector,
-                    False if mixed else rules.personal_query(q, b.scope),
+                    document,
                     stats,
                 )
             )
@@ -397,7 +355,14 @@ async def run(request, uid, b):
                 ]
                 stats["reranked"] = len(candidates)
                 try:
-                    sources = await asyncio.to_thread(retrieval.rank, q, candidates)
+                    start = perf_counter()
+                    sources = await asyncio.to_thread(
+                        retrieval.rank,
+                        q,
+                        candidates,
+                        focused=bool(stats.get("title_matches")),
+                    )
+                    stats["rerank_ms"] = round((perf_counter() - start) * 1000, 2)
                 except (ImportError, OSError, RuntimeError, ValueError):
                     degraded = True
                     sources = retrieval.rank(
@@ -421,10 +386,11 @@ async def run(request, uid, b):
         elif record["resolution"] == "OUT_OF_SCOPE":
             reason = "OUT_OF_SCOPE"
     else:
-        if sources:
-            yield {"progress": "Selecting an AI model"}
         options, reason, details = rules.route(
-            intent, q, sources, b.consent and not degraded and q == b.question
+            intent,
+            q,
+            sources,
+            b.consent and not degraded and not document and q == b.question,
         )
     uses = []
     route, answer = "abstain", rules.NOT_FOUND
@@ -432,15 +398,21 @@ async def run(request, uid, b):
         route, answer = "database", ""
         if sources:
             route = "combined"
-            answer = rules.excerpts(sources, "COMBINED")
+            answer = rules.extract(b.question, sources, rules.analyze(b.question))
         elif mixed:
             answer = (
                 "No additional policy evidence was found."
                 if not degraded
                 else "Document search is temporarily unavailable."
             )
-    elif reason == "APPLICATION_RECORD":
-        route = "database"
+    elif (
+        stats.get("title_matches", 0) > 1
+        and intent != "MULTI_DOCUMENT_COMPARISON"
+        and len({s["document"] for s in sources}) > 1
+    ):
+        reason = "CLARIFICATION_REQUIRED"
+        answer = "Which document do you mean?"
+        sources = list({s["document"]: s for s in sources}.values())
     elif reason == "INSUFFICIENT_EVIDENCE":
         sources = []
         if degraded:
@@ -452,10 +424,10 @@ async def run(request, uid, b):
             answer = "Documents are still being indexed. Please try again shortly."
         elif not stats["indexed"]:
             answer = (
-                rules.NOT_FOUND + " No indexed documents are available in this scope."
+                rules.NOT_FOUND + " No published documents are available to search."
             )
     elif sources:
-        route, answer = "excerpts", rules.excerpts(sources, reason)
+        route, answer = "excerpts", rules.extract(q, sources, intent)
         if rules.conflict(sources):
             options, reason = [], "CONFLICT"
             details.update(selected=None, fallback=None)
@@ -463,8 +435,8 @@ async def run(request, uid, b):
             if not p.available():
                 continue
             yield {"progress": "Generating an answer"}
-            await fetch(lambda db, t, c, u, chat: refresh(db, t, c, u, sources))
-            start = monotonic()
+            await fetch(lambda db, t, u, chat: refresh(db, t, u, sources))
+            start = perf_counter()
             usage = {"provider": p.name, "model": p.model, "tokens": None}
             uses.append(usage)
             try:
@@ -473,10 +445,12 @@ async def run(request, uid, b):
                 usage["outcome"] = p.failure(exc)
                 continue
             finally:
-                usage["latency"] = monotonic() - start
+                usage["latency"] = perf_counter() - start
                 p.latency = p.latency * 0.75 + usage["latency"] * 0.25
             yield {"progress": "Verifying sources"}
-            verified = rules.verify(raw, sources, intent)
+            start = perf_counter()
+            verified = rules.verify(raw, sources, intent, q)
+            stats["verification_ms"] = round((perf_counter() - start) * 1000, 2)
             if verified:
                 p.failures = 0
                 route, answer = p.name, verified
@@ -486,18 +460,41 @@ async def run(request, uid, b):
             usage["outcome"] = "UNSUPPORTED"
             p.failures += 1
             details["verification"] = "FAILED"
-            route, answer = "abstain", rules.UNVERIFIED
-        if route == "abstain":
-            sources = []
-        elif uses and route == "excerpts":
-            answer = rules.excerpts(sources, "NO_ELIGIBLE_PROVIDER")
+        if answer == rules.NOT_FOUND:
+            route, reason = "abstain", "INSUFFICIENT_EVIDENCE"
+        if (
+            uses
+            and route == "excerpts"
+            and uses[-1]["outcome"] in ("RATE_LIMIT", "TIMEOUT", "UNAVAILABLE")
+        ):
+            answer += (
+                "\n\nGeneration limit reached. Showing local results."
+                if uses[-1]["outcome"] == "RATE_LIMIT"
+                else "\n\nGeneration unavailable. Showing local results."
+            )
+    if sources and reason != "CLARIFICATION_REQUIRED" and answer != rules.NOT_FOUND:
+        # Keep only cited passages and preserve first-mention order.
+        cited = list(
+            dict.fromkeys(
+                int(i)
+                for i in re.findall(r"\[(\d{1,3})\]", answer)
+                if 0 < int(i) <= len(sources)
+            )
+        )
+        if cited:
+            sources = [sources[i - 1] for i in cited]
+            mapping = {old: new for new, old in enumerate(cited, 1)}
+            answer = re.sub(
+                r"\[(\d{1,3})\]",
+                lambda m: f"[{mapping[int(m[1])]}]" if int(m[1]) in mapping else "",
+                answer,
+            )
     details["fallback_success"] = len(uses) > 1 and route in ("groq", "gemini")
     if sources and not uses:
         yield {"progress": "Verifying sources"}
     yield {
         "result": await asyncio.to_thread(
             save,
-            request,
             uid,
             b,
             intent,
