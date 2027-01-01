@@ -1,3 +1,4 @@
+import { RegistrationLink } from '../onboarding/Registration'
 import { Link } from 'react-router-dom'
 import { ArrowRight, FolderOpen, LogIn } from 'lucide-react'
 import { useAuth } from '../../hooks/useAuth'
@@ -11,8 +12,8 @@ export function LandingPage() {
         <span className="kicker">TrustDesk public library</span>
         <h1>Find an organization or document</h1>
         <p>
-          Browse published policies, forms and reports, or open an organization
-          to submit a file privately.
+          Explore verified organizations, read published documents and apply to
+          open requests.
         </p>
       </div>
       <div className="library">
@@ -26,14 +27,14 @@ export function LandingPage() {
           </p>
           <Link
             className="btn primary"
-            to={isAuthenticated ? '/organization' : '/login'}
+            to={isAuthenticated ? '/personal' : '/login'}
           >
             {isAuthenticated ? <ArrowRight /> : <LogIn />}
             {isAuthenticated ? 'Open workspace' : 'Sign in to workspace'}
           </Link>
-          <Link className="link" to="/requests/new">
-            Request an organization →
-          </Link>
+          <RegistrationLink className="link" to="/requests/new">
+            Apply for an organization →
+          </RegistrationLink>
         </aside>
       </div>
     </section>
