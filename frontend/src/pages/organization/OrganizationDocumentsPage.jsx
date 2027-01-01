@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Upload, Files } from 'lucide-react'
 import api from '../../services/api/axios'
@@ -6,7 +6,7 @@ import { useOrganization } from '../../hooks/useOrganization'
 import { useResource } from '../../hooks/useResource'
 import { Feedback, Pager } from '../../components/common/Controls'
 import { DocumentUploadQueue } from '../../features/documents/DocumentUploadQueue'
-import { DocumentDetails } from '../../features/documents/DocumentDetails'
+
 import { formatBytes, scanLabel } from '../../features/documents/DocumentFields'
 import {
   unpublishDocument,
@@ -14,12 +14,25 @@ import {
   createDocumentCategory,
 } from '../../services/api/documents'
 
+const DocumentDetails = lazy(() =>
+  import('../../features/documents/DocumentDetails').then((m) => ({
+    default: m.DocumentDetails,
+  })),
+)
+
 export function OrganizationDocumentsPage({ external = false }) {
   const { activeOrganization: org } = useOrganization()
   const [params] = useSearchParams()
   const [upload, setUpload] = useState(params.has('upload'))
   const [mounted, setMounted] = useState(upload)
-  const [section, setSection] = useState(external ? 'external' : 'all')
+  const [section, setSection] = useState(
+    external
+      ? 'external'
+      : params.get('section') === 'review'
+        ? 'review'
+        : 'all',
+  )
+  const [category, setCategory] = useState('')
   const [order, setOrder] = useState('newest')
   const [q, setQuery] = useState('')
   const [page, setPage] = useState(1)
@@ -37,7 +50,14 @@ export function OrganizationDocumentsPage({ external = false }) {
   const docs = useResource(
     base +
       '?' +
-      new URLSearchParams({ section, q, order, page, page_size: 20 }),
+      new URLSearchParams({
+        section,
+        q,
+        order,
+        ...(category ? { category_id: category } : {}),
+        page,
+        page_size: 20,
+      }),
     revision,
     q ? 250 : 0,
   )
@@ -100,6 +120,8 @@ export function OrganizationDocumentsPage({ external = false }) {
   async function create(e) {
     e.preventDefault()
     const form = e.currentTarget
+    if (busy) return
+    setBusy(true)
     try {
       await createDocumentCategory(id, { name: form.category.value.trim() })
       form.reset()
@@ -108,6 +130,8 @@ export function OrganizationDocumentsPage({ external = false }) {
       setError('')
     } catch (err) {
       setError(err.message)
+    } finally {
+      setBusy(false)
     }
   }
   function change(set, value) {
@@ -121,11 +145,19 @@ export function OrganizationDocumentsPage({ external = false }) {
     <section className="page stack">
       <div className="spread">
         <div>
-          <Link className="kicker" to="/organization">
-            {org.name} / Workspace
+          <Link
+            className="kicker"
+            to={external ? '/organization/incoming' : '/organization'}
+          >
+            {org.name} / {external ? 'Submissions' : 'Dashboard'}
           </Link>
-          <h1>{external ? 'External submissions' : 'Documents'}</h1>
+          <h1>{external ? 'Direct file inbox' : 'Documents'}</h1>
         </div>
+        {!external && manager && (
+          <Link className="link ml-auto" to="/organization/documents/knowledge">
+            Manage Knowledge Base
+          </Link>
+        )}
         {!external && org.permissions.includes('documents.upload') && (
           <button
             className="btn primary"
@@ -136,7 +168,7 @@ export function OrganizationDocumentsPage({ external = false }) {
             }}
           >
             <Upload />
-            {upload ? 'Hide queue' : 'Upload files'}
+            {upload ? 'Hide queue' : 'Upload document'}
           </button>
         )}
       </div>
@@ -152,7 +184,9 @@ export function OrganizationDocumentsPage({ external = false }) {
               aria-label="Category name"
               placeholder="Category name"
             />
-            <button className="btn">Add category</button>
+            <button className="btn" disabled={busy}>
+              Add category
+            </button>
           </form>
         </details>
       )}
@@ -189,6 +223,20 @@ export function OrganizationDocumentsPage({ external = false }) {
           aria-label="Search documents"
           placeholder="Search by title, file name or ID"
         />
+        {!external && (
+          <select
+            aria-label="Filter by category"
+            value={category}
+            onChange={(e) => change(setCategory, e.target.value)}
+          >
+            <option value="">All categories</option>
+            {cats.data?.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        )}
         <select
           aria-label="Sort documents"
           value={order}
@@ -241,7 +289,11 @@ export function OrganizationDocumentsPage({ external = false }) {
             ) : external ? (
               'Private submissions will appear here.'
             ) : section === 'all' ? (
-              'Choose Upload files to get started.'
+              org.permissions.includes('documents.upload') ? (
+                'Choose Upload document to get started.'
+              ) : (
+                'Your team has not uploaded documents yet.'
+              )
             ) : (
               'Choose another section to view other files.'
             )}
@@ -264,8 +316,8 @@ export function OrganizationDocumentsPage({ external = false }) {
                 )}
               </span>
               <span>Document</span>
-              <span>Sentinel</span>
-              <span>Access</span>
+              <span>Security</span>
+              <span>Visibility</span>
               <span className="doc-date">Updated</span>
               <span>Actions</span>
             </div>
@@ -295,7 +347,6 @@ export function OrganizationDocumentsPage({ external = false }) {
                     {d.public_title || d.filename}
                   </button>
                   <small>
-                    {d.document_id} ·{' '}
                     {d.filename.split('.').pop().toUpperCase()} ·{' '}
                     {formatBytes(d.file_size_bytes)} ·{' '}
                     {d.version_number ? 'v' + d.version_number : 'Legacy'}
@@ -328,7 +379,6 @@ export function OrganizationDocumentsPage({ external = false }) {
                 </div>
                 <div className="doc-date">
                   {new Date(d.updated_at).toLocaleDateString()}
-                  <small>By {d.uploaded_by_user_id}</small>
                 </div>
                 <button className="btn" onClick={() => setDetail(d)}>
                   View
