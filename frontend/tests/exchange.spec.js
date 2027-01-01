@@ -24,10 +24,10 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
     page.getByRole('button', { name, exact: true }).click()
   const org = await login('admin')
   await org
-    .getByLabel('Switch organization')
+    .getByLabel('Switch workspace')
     .selectOption({ label: 'Exchange QA' })
-  await org.getByText('Document Requests', { exact: true }).click()
-  await org.getByText('Create Request', { exact: true }).click()
+  await org.getByRole('link', { name: 'Requests', exact: true }).click()
+  await org.getByText('Create request', { exact: true }).click()
   await org.getByLabel('Request title').fill(title)
   await click(org, 'Save as Draft')
   await click(org, 'Edit request')
@@ -35,6 +35,7 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
   await org
     .getByLabel('Description', { exact: true })
     .fill('Upload your application')
+  await org.getByLabel('Visibility').selectOption('PUBLIC')
   await org.getByLabel('Category').selectOption('Recruitment')
   await org.getByLabel('Submission deadline').fill('2036-01-01T10:00')
   await click(org, 'Next')
@@ -61,8 +62,6 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
   await click(org, 'Next')
   await expect(expected).toHaveValue('RESUME')
   await click(org, 'Next')
-  await org.getByLabel('Visibility').selectOption('PUBLIC')
-  await click(org, 'Next')
   await click(org, 'Publish Request')
   await expect(org.getByText('Open public preview')).toBeVisible()
   const visitor = await browser.newPage()
@@ -74,18 +73,22 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
     .fill('What is the deadline for ' + title + '?')
   await click(visitor, 'Send')
   await expect(
-    visitor.getByText('The application deadline for ' + title + ' is', { exact: false }),
+    visitor.getByText('The application deadline for ' + title + ' is', {
+      exact: false,
+    }),
   ).toBeVisible()
   await expect(
     visitor.getByRole('link', { name: 'View request', exact: true }),
   ).toHaveAttribute('href', /\/apply\/\d+/)
   await click(visitor, 'Which documents are required?')
   await expect(
-    visitor.locator('li').filter({hasText:/Updated application \(Required\)/}),
+    visitor
+      .locator('li')
+      .filter({ hasText: /Updated application \(Required\)/ }),
   ).toBeVisible()
   await visitor.close()
   const member = await login('member')
-  await member.getByText('Available Requests', { exact: true }).click()
+  await member.getByRole('link', { name: 'Requests', exact: true }).click()
   await member.getByLabel('Search', { exact: true }).fill(title)
   await member
     .locator('article')
@@ -128,7 +131,7 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
   }
   await submit('Submit Application')
   await org.getByText('View submissions', { exact: true }).click()
-  await org.getByRole('link', { name: 'View', exact: true }).click()
+  await org.getByRole('link', { name: 'Review', exact: true }).click()
   await org
     .getByText('Sentinel security report', { exact: true })
     .first()
@@ -157,7 +160,7 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
   ).toBeVisible()
 
   await expect(
-    reviewer.getByText('correction requested', { exact: true }).first(),
+    reviewer.getByText('Replacement requested', { exact: true }).first(),
   ).toBeVisible()
   await member.reload()
   await submit('Resubmit Documents')
@@ -193,15 +196,16 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
   ).toHaveCount(0)
   await click(reviewer, 'Approve Submission')
   await expect(
-    reviewer.getByText('approved', { exact: true }).first(),
+    reviewer.getByText('Accepted', { exact: true }).first(),
   ).toBeVisible()
   await member.reload()
   await expect(
-    member.getByText('approved', { exact: true }).first(),
+    member.getByText('Accepted', { exact: true }).first(),
   ).toBeVisible()
   await member.close()
   await reviewer.close()
   await org.goto('/organization')
+  await org.getByText('Sentinel security', { exact: true }).click()
   await org.getByLabel('Search scans').fill('policy.pdf')
   await org.getByRole('button', { name: 'Report', exact: true }).first().click()
   await expect(org.getByText('Copy fingerprint')).toBeVisible()
