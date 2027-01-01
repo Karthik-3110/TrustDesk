@@ -13,13 +13,6 @@ export async function updateOrganizationApi(organizationId, payload) {
   return response.data
 }
 
-export async function fetchOrganizationMembers(organizationId) {
-  const response = await apiClient.get(
-    `/api/organizations/${organizationId}/members`,
-  )
-  return response.data
-}
-
 export async function updateOrganizationMemberRoleApi(
   organizationId,
   userId,
