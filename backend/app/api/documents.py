@@ -353,6 +353,7 @@ def list_organization_documents(
         "all", pattern="^(all|published|internal|drafts|external|review|archived)$"
     ),
     q: str = Query("", max_length=150),
+    category_id: UUID | None = None,
     order: str = "newest",
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=100),
@@ -361,7 +362,7 @@ def list_organization_documents(
     db: DB,
 ) -> list[DocumentScanResponse]:
     docs = document_service.list_tenant_documents(
-        db, access, section, q.strip(), order, page, page_size
+        db, access, section, q.strip(), order, page, page_size, category_id
     )
     response.headers["X-Has-More"] = str(len(docs) > page_size).lower()
     return [
