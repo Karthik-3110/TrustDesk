@@ -43,7 +43,7 @@ class RequestControls:
             and path.endswith(("/issue", "/verify", "/reports"))
             or upload
             or (scope["method"] in ("POST","PUT","DELETE") and "/exchange/" in path)
-            or path in ("/api/auth/session", "/api/auth/me", "/api/public/ask")
+            or path in ("/api/auth/session", "/api/auth/me")
         ):
             key = (
                 request.client.host if request.client else "",
