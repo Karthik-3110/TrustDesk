@@ -141,22 +141,6 @@ export async function saFetchRequests(statusFilter = '') {
   return data
 }
 
-export async function saApproveRequest(requestId, reviewNotes = '') {
-  const { data } = await superAdminApi.post(
-    `/api/admin/organization-requests/${requestId}/approve`,
-    { review_notes: reviewNotes || null },
-  )
-  return data
-}
-
-export async function saRejectRequest(requestId, reviewNotes = '') {
-  const { data } = await superAdminApi.post(
-    `/api/admin/organization-requests/${requestId}/reject`,
-    { review_notes: reviewNotes || null },
-  )
-  return data
-}
-
 export async function saFetchOrganizations() {
   const { data } = await superAdminApi.get('/api/admin/organizations')
   return data
