@@ -1,11 +1,12 @@
 import os
 import re
 from collections import defaultdict
+from time import perf_counter
 
 from sqlalchemy import func
 
 from app.db.ai import Passage as P
-from app.services.ai import access, models
+from app.services.ai import access, models, records, router
 from app.services.public_library_service import _extract_keywords
 
 TOP = int(os.getenv("RAG_RETRIEVAL_TOP_K", "20"))
@@ -22,12 +23,52 @@ def fusion(*rankings):
     return sorted(scores, key=scores.get, reverse=True)
 
 
-def search(db, t, ctx, user, personal, question, vector, *, hybrid=True):
-    base = access.authorized(db, t, ctx, user, personal).with_entities(P.id)
+def title_matches(base, question):
+    terms = router.words(records.normalize(question))
+    terms.discard("")
+    if not terms:
+        return set()
+    matches = {}
+    query = func.to_tsquery("english", " | ".join(sorted(terms)[:24]))
+    for did, title in (
+        base.filter(P.search.op("@@")(query))
+        .with_entities(P.document_id, P.title)
+        .distinct()
+    ):
+        name = router.words(records.normalize(re.sub(r"\.\w{2,5}$", "", title)))
+        if name & terms:
+            matches[did] = (int(name <= terms), len(name & terms))
+    if not matches:
+        return set()
+    if router.analyze(question) == "MULTI_DOCUMENT_COMPARISON":
+        return set(matches)
+    best = max(matches.values())
+    # A lone incidental term ("autumn" in an application date question)
+    # must not mask another relevant source with a different title.
+    if best == (0, 1) and not re.search(
+        r"\b(resume|cv|guidelines?|notice|polic(?:y|ies)|handbook|summari\w+|tell me about|skills?|certifications?)\b",
+        question,
+        re.IGNORECASE,
+    ):
+        return set()
+    return {did for did, value in matches.items() if value == best}
+
+
+def search(db, t, user, question, vector, *, hybrid=True, document=None, stats=None):
+    stats = {} if stats is None else stats
+    base = access.authorized(db, t, user).with_entities(P.id)
+    matched = set()
+    if hybrid:
+        matched = {document} if document else title_matches(base, question)
+        if matched:
+            base = base.filter(P.document_id.in_(matched))
+    start = perf_counter()
     semantic = []
     if vector is not None:
         distance = P.embedding.cosine_distance(vector)
         semantic = [i for (i,) in base.order_by(distance, P.id).limit(TOP)]
+    stats["semantic_ms"] = round((perf_counter() - start) * 1000, 2)
+    start = perf_counter()
     terms = _extract_keywords(question)
     terms.extend(re.findall(r"\b\d+(?:\.\d+)?\b", question)[:8])
     keyword = []
@@ -39,6 +80,11 @@ def search(db, t, ctx, user, personal, question, vector, *, hybrid=True):
             .order_by(func.ts_rank_cd(P.search, expr).desc(), P.id)
             .limit(TOP)
         ]
+    stats["keyword_ms"] = round((perf_counter() - start) * 1000, 2)
+    if matched:
+        stats["title_matches"] = len(matched)
+        if not semantic and not keyword:
+            keyword = [i for (i,) in base.order_by(P.position).limit(TOP)]
     return semantic, keyword
 
 
@@ -54,30 +100,41 @@ def unique(items):
             seen.append(grams)
 
 
-def rank(question, candidates, rerank=True, minimum=MIN_SCORE):
+def rank(question, candidates, rerank=True, minimum=MIN_SCORE, focused=False):
     if not candidates:
         return []
-    if rerank:
+    codes = set(re.findall(r"\b[a-z]{1,10}-?\d{3,}\b", question.lower()))
+    if codes:
+        candidates = [
+            s
+            for s in candidates
+            if codes
+            <= set(
+                re.findall(
+                    r"\b[a-z]{1,10}-?\d{3,}\b",
+                    (s["title"] + " " + s["excerpt"]).lower(),
+                )
+            )
+        ]
+    if rerank and candidates:
         scores = models.rerank(
             question, [s["title"] + "\n" + s["excerpt"] for s in candidates]
         )
-        # Exact reference codes carry information the cross-encoder may not
-        # represent. A search for a code must not substitute a similar one.
-        codes = set(re.findall(r"\b[a-z]{1,10}-?\d{3,}\b", question.lower()))
+        terms = router.words(question)
         candidates = [
             s
             for score, s in sorted(zip(scores, candidates), key=lambda pair: -pair[0])
-            if (
-                score >= minimum
-                if not codes
-                else codes
-                <= set(
-                    re.findall(
-                        r"\b[a-z]{1,10}-?\d{3,}\b",
-                        (s["title"] + " " + s["excerpt"]).lower(),
-                    )
-                )
-            )
+            if score >= minimum
+            or codes
+            or focused
+            and terms & router.words(s["title"] + " " + s["excerpt"])
+        ]
+    if router.analyze(question) == "MULTI_DOCUMENT_COMPARISON":
+        first = {}
+        for c in candidates:
+            first.setdefault(c["document"], c)
+        candidates = list(first.values()) + [
+            c for c in candidates if first[c["document"]] is not c
         ]
     return list(unique(candidates))[:FINAL]
 
