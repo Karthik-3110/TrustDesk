@@ -27,6 +27,7 @@ from app.core.config import settings
 from app.core.request_controls import RequestControls
 from app.db.database import DB, engine
 from app.db.errors import database_error
+from app.services.onboarding_service import RegistrationPaused
 from app.services.sentinel_service import sentinel_service
 
 logger = logging.getLogger("trustdesk.db")
@@ -80,6 +81,17 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+@app.exception_handler(RegistrationPaused)
+async def registration_paused(request, exc):
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": "New organization registrations are temporarily paused.",
+            "code": "ORGANIZATION_REGISTRATION_PAUSED",
+        },
+    )
+
 
 app.add_exception_handler(SQLAlchemyError, database_error)
 app.add_middleware(RequestControls)
