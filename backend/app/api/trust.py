@@ -12,13 +12,13 @@ from app.db.models import (
     Challenge,
     Evidence,
     Membership,
-    PlatformSettings,
     Tenant,
 )
 from app.db.models import OrganizationRequest as Application
 from app.services import screening_service as screening
 from app.services import storage_service as storage
 from app.services import trust as t
+from app.services.onboarding_service import require_registration
 from app.services.risk_engine import persist
 
 router = APIRouter(prefix="/api/applications", tags=["verification"])
@@ -29,7 +29,7 @@ admin = APIRouter(
 )
 
 
-def locked(db, id, user=None):
+def locked(db, id, user=None, *, withdrawing=False):
     r = db.query(Application).filter_by(id=id).with_for_update().first()
     if not r or user and r.requested_by_user_id != user.id:
         raise HTTPException(404, "Application unavailable.")
@@ -49,6 +49,8 @@ def locked(db, id, user=None):
         .first()
     ):
         raise HTTPException(403, "Active ownership required.")
+    if user is not None and not withdrawing:
+        require_registration(db)
     return r
 
 
@@ -58,7 +60,7 @@ class Draft(BaseModel):
 
 @router.post("")
 def create(body: Draft, user: Actor, db: DB, organization_id: str | None = None):
-    t.require(db.get(PlatformSettings, 1).accept_requests, "Applications paused.")
+    require_registration(db)
     r = Application(
         requested_by_user_id=user.id,
         organization_name="Draft",
@@ -93,12 +95,16 @@ def create(body: Draft, user: Actor, db: DB, organization_id: str | None = None)
         r.target_id = org.id
     db.add(r)
     db.flush()
-    return save(r.id, body, user, db)
+    return _save_draft(db, r, body, user)
 
 
 @router.put("/{id}")
 def save(id: UUID, body: Draft, user: Actor, db: DB):
-    r = locked(db, id, user)
+    return _save_draft(db, locked(db, id, user), body, user)
+
+
+def _save_draft(db, r, body, user):
+    id = r.id
     t.require(r.stage not in t.REVIEW)
     t.require(body.fields.keys() <= t.Identity.model_fields.keys(), "Unknown fields.")
     db.query(Challenge).filter_by(request_id=id).update({"used": True})
@@ -164,7 +170,6 @@ def verify(id: UUID, kind: Literal["email", "domain"], body: Answer, user: Actor
 @router.post("/{id}/submit")
 def submit(id: UUID, user: Actor, db: DB):
     r = locked(db, id, user)
-    t.require(db.get(PlatformSettings, 1).accept_requests, "Applications paused.")
     if r.stage in t.REVIEW:
         return {"stage": r.stage}
     t.require(r.stage == "ready", "Please verify your email address before submitting.")
@@ -176,7 +181,7 @@ def submit(id: UUID, user: Actor, db: DB):
 
 @router.post("/{id}/withdraw")
 def withdraw(id: UUID, user: Actor, db: DB):
-    r = locked(db, id, user)
+    r = locked(db, id, user, withdrawing=True)
     t.event(db, r, user.id, "withdrawn", "withdrawn")
     r.status = "withdrawn"
     db.commit()
