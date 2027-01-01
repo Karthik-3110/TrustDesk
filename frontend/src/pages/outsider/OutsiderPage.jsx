@@ -2,17 +2,21 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Feedback, Pager } from '../../components/common/Controls'
 import { useResource } from '../../hooks/useResource'
-import { useAuth } from '../../hooks/useAuth'
 
 export function OutsiderPage() {
   const [page, setPage] = useState(1)
   const [retry, setRetry] = useState(0)
-  const { refreshProfile } = useAuth()
+
   const result = useResource('/api/me/submissions?page=' + page, retry)
   return (
     <section className="page stack">
       <div className="spread">
-        <h1>My submissions</h1>
+        <div>
+          <Link className="link" to="/my-submissions">
+            My Submissions
+          </Link>
+          <h1>Direct uploads</h1>
+        </div>
         <Link className="btn primary" to="/explore">
           Find an organization
         </Link>
@@ -44,7 +48,6 @@ export function OutsiderPage() {
         <button
           className="btn"
           onClick={() => {
-            refreshProfile().catch(() => {})
             setRetry(retry + 1)
           }}
         >
