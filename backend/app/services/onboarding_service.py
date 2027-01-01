@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,24 @@ from app.services.organization_service import _generate_unique_slug
 logger = logging.getLogger("trustdesk.onboarding")
 
 
+class RegistrationPaused(Exception):
+    pass
+
+
+def registration_available(db: Session, *, lock: bool = False) -> bool:
+    # Read the column directly, bypassing any ORM identity-map snapshot.
+    query = select(PlatformSettings.accept_requests).where(PlatformSettings.id == 1)
+    if lock:
+        # Serialize applicant changes with the admin's FOR UPDATE until commit.
+        query = query.with_for_update(read=True)
+    return db.scalar(query) is True
+
+
+def require_registration(db: Session) -> None:
+    if not registration_available(db, lock=True):
+        raise RegistrationPaused()
+
+
 def submit_organization_request(
     db: Session,
     *,
@@ -36,8 +54,7 @@ def submit_organization_request(
     designation: str,
     purpose: str,
 ) -> OrganizationRequest:
-    if not db.get(PlatformSettings, 1).accept_requests:
-        raise HTTPException(409, "New organization requests are temporarily paused.")
+    require_registration(db)
     cleaned_name = organization_name.strip()
     cleaned_type = organization_type.strip()
     cleaned_official_email = official_email.strip().lower()
