@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
@@ -98,8 +98,20 @@ class OrganizationRequestResponse(BaseModel):
     target_id: str | None
 
 
+def _evidence_rows(db, request_ids):
+    return db.query(
+        Evidence.request_id, Evidence.id, Evidence.name, Evidence.scan,
+        Evidence.processing_status, Evidence.security_report["action"].astext.label("action"),
+    ).filter(Evidence.request_id.in_(request_ids))
+
+
+def _needs_warnings(req, admin):
+    return req.stage == "ready" or (admin and req.stage in trust.REVIEW | {"legacy"})
+
+
 def serialize_org_request(
-    req: OrganizationRequest, db: Session, org_ids: dict | None = None, admin=False
+    req: OrganizationRequest, db: Session, org_ids: dict | None = None, admin=False,
+    *, evidence=None, comparisons=None,
 ) -> OrganizationRequestResponse:
     org_id = org_ids.get(req.approved_tenant_id) if org_ids is not None else None
     if req.approved_tenant_id and org_ids is None:
@@ -111,6 +123,9 @@ def serialize_org_request(
         if tenant:
             org_id = tenant[0]
 
+    if evidence is None:
+        evidence = _evidence_rows(db, [req.id])
+
     return OrganizationRequestResponse(
         id=req.id,
         stage=req.stage,
@@ -121,11 +136,11 @@ def serialize_org_request(
         if admin
         else [{k: v for k, v in h.items() if k != "note"} for h in req.history],
         evidence=[
-            {"id": str(e.id), "name": e.name, "scan": e.scan, "retryable": e.processing_status in ("FAILED", "PENDING"), "action": (e.security_report or {}).get("action")}
-            for e in db.query(Evidence).filter_by(request_id=req.id)
+            {"id": str(e.id), "name": e.name, "scan": e.scan, "retryable": e.processing_status in ("FAILED", "PENDING"), "action": e.action}
+            for e in evidence
         ],
-        warnings=trust.flags(db, req)
-        if req.stage in trust.REVIEW | {"ready", "legacy"} and (admin or req.stage == "ready")
+        warnings=trust.flags(db, req, comparisons)
+        if _needs_warnings(req, admin)
         else [],
         blockers=trust.approval_blockers(db, req, notes=req.review_notes)
         if admin and req.status == "pending" and req.stage in trust.REVIEW | {"legacy"}
@@ -156,7 +171,20 @@ def serialize_org_request(
 def serialize_requests(rows, db, admin=False):
     ids = {req.approved_tenant_id for req in rows if req.approved_tenant_id}
     org_ids = dict(db.query(Tenant.id, Tenant.organization_id).filter(Tenant.id.in_(ids)).all()) if ids else {}
-    return [serialize_org_request(req, db, org_ids, admin) for req in rows]
+    if not rows:
+        return []
+    evidence = {req.id: [] for req in rows}
+    for item in _evidence_rows(db, list(evidence)):
+        evidence[item.request_id].append(item)
+    comparisons = None
+    if any(_needs_warnings(req, admin) for req in rows):
+        comparisons = trust.comparison_rows(db)
+    return [
+        serialize_org_request(
+            req, db, org_ids, admin, evidence=evidence[req.id], comparisons=comparisons
+        )
+        for req in rows
+    ]
 
 
 @router.post(
@@ -184,6 +212,12 @@ def submit_request_endpoint(
         purpose=payload.purpose,
     )
     return serialize_org_request(req, db)
+
+
+@router.get("/availability")
+def registration_availability(response: Response, db: DB) -> dict[str, bool]:
+    response.headers["Cache-Control"] = "no-store"
+    return {"accept_requests": onboarding_service.registration_available(db)}
 
 
 @router.get("/my", response_model=list[OrganizationRequestResponse])
