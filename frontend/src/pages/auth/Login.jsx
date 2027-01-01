@@ -24,7 +24,7 @@ export function Login() {
   } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
-  const redirectTo = (location.state?.from?.pathname || '/personal') + (location.state?.from?.hash || '')
+  const redirectTo = (location.state?.from?.pathname || '/personal') + (location.state?.from?.search || '') + (location.state?.from?.hash || '')
   const [resolver, setResolver] = useState(null)
   const [code, setCode] = useState('')
   function handleAuthError(err) {
