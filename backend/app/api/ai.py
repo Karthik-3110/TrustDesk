@@ -64,6 +64,9 @@ class Ask(Context):
     previous: str = Field("", max_length=600)
     chat: UUID | None = None
     consent: bool = False
+    request_id: UUID | None = None
+    recent_documents: list[Annotated[str, Field(min_length=1,max_length=80)]] = Field(default_factory=list,max_length=5)
+    recent_ambiguous: bool = False
     selected_document: str | None = Field(None, min_length=1, max_length=80)
     selected_request: int | None = Field(None, gt=0, le=2147483647)
 
@@ -155,9 +158,10 @@ def history(cid: UUID, org: Org, user: Actor, db: DB, page: Page = 1):
     ids = {pid for values in references.values() for pid in values}
     allowed = {UUID(s["id"]): s for s in access.resolve(db, t, user, list(ids))}
     result = []
+    cache={}
     for m in reversed(turns):
         sources = [allowed[key] for key in references[m.id] if key in allowed]
-        extra = assistant.history_record(db, t, user, m)
+        extra = assistant.history_record(db, t, user, m,cache)
         valid = len(sources) == m.sources and extra is not None
         answer = m.answer
         if (
@@ -226,8 +230,9 @@ def stream(b: Ask, user: Visitor, db: DB):
     async def events():
         async with slots:
             try:
-                async for event in assistant.run(uid, b):
-                    yield json.dumps(event) + "\n"
+                async with asyncio.timeout(85):
+                    async for event in assistant.run(uid, b):
+                        yield json.dumps(event) + "\n"
             except Exception as exc:  # noqa: BLE001 - isolate failure and never expose exception text
                 logging.getLogger("trustdesk.ai").warning(
                     "Assistant failed (%s)", type(exc).__name__
@@ -246,7 +251,7 @@ def stream(b: Ask, user: Visitor, db: DB):
                 )
 
     return StreamingResponse(
-        events(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no"}
+        events(), media_type="application/x-ndjson", headers={"X-Accel-Buffering": "no","Cache-Control":"no-store"}
     )
 
 
