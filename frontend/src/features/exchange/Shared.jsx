@@ -1,9 +1,8 @@
 import { useEffect, useState, useRef } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { Bell, Building2, BadgeCheck } from 'lucide-react'
 import api from '../../services/api/axios'
 import { useResource } from '../../hooks/useResource'
-import { useOrganization } from '../../hooks/useOrganization'
 
 export const base = '/api/exchange'
 export const orgPath = (o) => base + '/organizations/' + o.organization_id
@@ -15,7 +14,12 @@ export const local = (x) =>
         .slice(0, 16)
     : ''
 export const iso = (x) => (x ? new Date(x).toISOString() : null)
-export const words = (x) => x?.toLowerCase().replaceAll('_', ' ')
+export const words = (x) =>
+  ({
+    CORRECTION_REQUESTED: 'Replacement requested',
+    APPROVED: 'Accepted',
+    PENDING: 'Pending review',
+  })[x] || x?.toLowerCase().replaceAll('_', ' ')
 export function Badge({ value }) {
   const color = ['OPEN', 'APPROVED', 'CLEARED', 'SAFE', 'ACCEPTED'].includes(
     value,
@@ -123,45 +127,6 @@ export function Pager({ data, page, set }) {
     </div>
   )
 }
-export function Stats({ org, compact = false, rev = 0 }) {
-  const r = useResource((org ? orgPath(org) : base) + '/stats', rev)
-  if (!r.data) return <Loading resource={r} />
-  return (
-    <section className="panel stack">
-      <h2>Document exchange</h2>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
-        {Object.entries(r.data.stats).map(([k, v]) => (
-          <div key={k} className="border-l-2 border-line pl-3">
-            <strong className="block text-xl">{v}</strong>
-            <small className="capitalize">
-              {{
-                total: org ? 'Incoming submissions' : 'Applications',
-                open: 'Active requests',
-                security_review: 'Pending security review',
-                available: 'Available requests',
-                invited: 'Invited requests',
-                correction_requested: 'Corrections requested',
-              }[k] || words(k)}
-            </small>
-          </div>
-        ))}
-      </div>
-      {!compact &&
-        r.data.recent.map((x) => (
-          <Link
-            className="spread border-t border-line pt-2"
-            key={x.to}
-            to={x.to}
-          >
-            <span>{x.title}</span>
-            <small>
-              {date(x.at)} <Badge value={x.status} />
-            </small>
-          </Link>
-        ))}
-    </section>
-  )
-}
 export function Identity({ r }) {
   return (
     <div className="actions">
@@ -235,55 +200,75 @@ export function Preview({ r, short = false }) {
     </article>
   )
 }
-export function BellLink() {
-  const loc = useLocation(),
-    [rev, set] = useState(0)
+export function BellLink({ accountUrl }) {
+  const [rev, set] = useState(0)
   useEffect(() => {
-    const tick = () => set((x) => x + 1)
+    const tick = () => {
+      if (!document.hidden) set((x) => x + 1)
+    }
     const id = setInterval(tick, 60000)
     window.addEventListener('read', tick)
+    document.addEventListener('visibilitychange', tick)
     return () => {
       clearInterval(id)
       window.removeEventListener('read', tick)
+      document.removeEventListener('visibilitychange', tick)
     }
   }, [])
-  const r = useResource(base + '/notifications', loc.key + rev)
+  const r = useResource(base + '/notifications', rev)
+  const unread = r.data?.unread || 0
   return (
-    <Link className="navlink" to="/notifications">
-      <Bell /> Notifications {r.data?.unread || 0}
-    </Link>
+    <>
+      <button
+        className="icon relative"
+        aria-label={
+          unread ? 'Notifications, ' + unread + ' unread' : 'Notifications'
+        }
+        title="Notifications"
+        popoverTarget="recent-notices"
+      >
+        <Bell />
+        {unread > 0 && <span className="unread">{unread}</span>}
+      </button>
+      <div id="recent-notices" popover="auto" className="flyout">
+        <Notices preview={r} accountUrl={accountUrl} />
+      </div>
+    </>
   )
 }
-export function Notices() {
+export function Notices({ preview, accountUrl }) {
   const [page, set] = useState(1),
     t = useTask(),
-    nav = useNavigate(),
-    { selectOrganization } = useOrganization()
-  const r = useResource(base + '/notifications?page=' + page, t.rev)
+    nav = useNavigate()
+  const full = useResource(
+    preview ? null : base + '/notifications?page=' + page,
+    t.rev,
+  )
+  const r = preview || full
   function mark(n) {
     t.run(async () => {
       await api.post(base + '/notifications/read' + (n ? '?nid=' + n.id : ''))
       window.dispatchEvent(new Event('read'))
       if (n?.link) {
-        const url = new URL(n.link, location.origin),
-          org = url.searchParams.get('org')
-        if (org) selectOrganization(org)
-        nav(url.pathname)
+        const url = new URL(n.link, location.origin)
+        if (url.origin === location.origin)
+          nav(url.pathname + url.search + url.hash)
       }
     })
   }
   return (
-    <section className="page stack">
+    <section className={preview ? 'stack' : 'page stack'}>
       <div className="spread">
-        <h1>Notifications</h1>
+        {preview ? <h2>Notifications</h2> : <h1>Notifications</h1>}
         <button className="btn" disabled={t.busy} onClick={() => mark()}>
           Mark all as read
         </button>
       </div>
       {t.notice}
       <Loading resource={r} />
-      {r.data?.items.map((n) => (
-        <article className="panel spread" key={n.id}>
+      {preview && r.data?.total === 0 && <p>No notifications yet.</p>}
+      {r.data?.items.slice(0, preview ? 4 : undefined).map((n) => (
+        <article className="border-t border-line pt-3 spread" key={n.id}>
           <div>
             <small>
               {date(n.at)} {!n.read && ' · Unread'}
@@ -297,7 +282,13 @@ export function Notices() {
           )}
         </article>
       ))}
-      <Pager data={r.data} page={page} set={set} />
+      {preview ? (
+        <Link className="link" to={accountUrl}>
+          View all notifications
+        </Link>
+      ) : (
+        <Pager data={r.data} page={page} set={set} />
+      )}
     </section>
   )
 }
