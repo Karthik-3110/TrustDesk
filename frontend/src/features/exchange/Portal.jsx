@@ -612,7 +612,7 @@ function Submission({ staff }) {
         className="link"
         to={staff ? '/organization/incoming' : '/my-submissions'}
       >
-        ← {staff ? 'Incoming Submissions' : 'My Submissions'}
+        ← {staff ? 'Submissions' : 'My Submissions'}
       </Link>
       <div className="spread">
         <h1>{review ? 'Review Application' : s.code + ' · ' + s.request}</h1>
@@ -642,7 +642,7 @@ function Submission({ staff }) {
       {!staff && !editing && s.eligibility?.message && (
         <p>{s.eligibility.message}</p>
       )}
-      <Preview r={r} short />
+      {staff ? <details><summary>Request requirements</summary><Preview r={r} short /></details> : <Preview r={r} short />}
       {editing && (
         <small>
           Uploads are private. Authorized security staff can inspect flagged
@@ -656,7 +656,7 @@ function Submission({ staff }) {
       )}
       {correction && (
         <div className="panel stack border-amber-500">
-          <h2>Corrections requested</h2>
+          <h2>Replacement requested</h2>
           <p>
             {
               s.history
