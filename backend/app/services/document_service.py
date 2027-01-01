@@ -364,7 +364,7 @@ def _process(
                     doc.publication_status = "internal"
         elif not document_id or retry_original:
             activate_version(db, doc, version, user_id, False)
-        if not external and pages and doc.current_version_id == version.id:
+        if not external and pages and version.is_current_published and doc.current_version_id == version.id:
             from app.services.ai.index import stage
             stage(db, pages, checksum, document_id=doc.id)
         for action in (
