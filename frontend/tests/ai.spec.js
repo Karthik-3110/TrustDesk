@@ -31,12 +31,13 @@ test('Workspace AI history and knowledge controls', async ({ page }) => {
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
   await expect(page).toHaveURL(/personal$/)
   await page
-    .getByLabel('Switch organization')
+    .getByLabel('Switch workspace')
     .selectOption({ label: 'Library QA' })
   await expect(
     page.getByRole('link', { name: 'AI Assistant', exact: true }),
   ).toHaveCount(0)
-  await page.getByRole('link', { name: 'Knowledge Base' }).click()
+  await page.getByRole('link', { name: 'Documents', exact: true }).click()
+  await page.getByRole('link', { name: 'Manage Knowledge Base' }).click()
   await expect(page.getByText(/Last successful index/)).toBeVisible()
   await page.goto('/explore/organizations/qa-library')
   await page.getByRole('button', { name: 'Ask AI', exact: true }).click()
