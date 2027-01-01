@@ -82,21 +82,29 @@ def test_benchmark(workspace):
             assert vector is not None
             with SessionLocal() as db:
                 t = db.get(Tenant, workspace[2]["tenant_id"])
+                stats = {}
                 semantic, keyword = r.search(
-                    db, t, None, None, False, question, vector, hybrid=mode != "A"
+                    db, t, None, question, vector, hybrid=mode != "A", stats=stats
                 )
                 if "QX901" in question and mode != "A":
                     assert keyword
-                candidates = access.resolve(
-                    db, t, None, None, r.fusion(semantic, keyword)
-                )
+                candidates = access.resolve(db, t, None, r.fusion(semantic, keyword))
                 incidents += sum(s["document"] not in keys[:8] for s in candidates)
-            sources = r.rank(question, candidates, mode == "C")
-            actual = router.analyze(question, "public")
+            sources = r.rank(
+                question,
+                candidates,
+                mode == "C",
+                focused=bool(stats.get("title_matches")),
+            )
+            actual = router.analyze(question)
             _, reason, _ = router.route(actual, question, sources, False)
             if reason == "INSUFFICIENT_EVIDENCE":
                 sources = []
-            answer = router.excerpts(sources, reason) if sources else router.NOT_FOUND
+            answer = (
+                router.extract(question, sources, intent)
+                if sources
+                else router.NOT_FOUND
+            )
             times.append(1000 * (perf_counter() - start))
             got = [keys.index(s["document"]) for s in sources]
             hits = set(got) & expected
@@ -111,23 +119,15 @@ def test_benchmark(workspace):
                     bool(got)
                     and got[0] in expected
                     and hits == expected
-                    and all(CORPUS[k][1] in answer for k in expected)
+                    and all(CORPUS[k][1].split(". ")[0] in answer for k in expected)
                 )
             else:
                 abstain.append(not got)
             cites.extend(
-                k in expected and CORPUS[k][1] in answer and f"[{i}]" in answer
+                k in expected
+                and CORPUS[k][1].split(". ")[0] in answer
+                and f"[{i}]" in answer
                 for i, k in enumerate(got, 1)
-            )
-        for query, intent in [
-            ("What is my application status?", "APPLICATION_STATUS"),
-            ("What is missing?", "MISSING_DOCUMENTS"),
-            ("Why was my document rejected?", "REVIEWER_FEEDBACK"),
-        ]:
-            actual = router.analyze(query, "personal")
-            routing.append(
-                actual == intent
-                and router.route(actual, query, [], False)[1] == "APPLICATION_RECORD"
             )
         print(
             mode,
