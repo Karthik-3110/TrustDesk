@@ -4,14 +4,13 @@ import re
 
 from app.services.ai.providers import providers
 
-NOT_FOUND = "I couldn't find this information in the documents available to you."
-UNVERIFIED = "I couldn't verify this information from the available documents."
+NOT_FOUND = "I couldn't find that information in this organization's published documents or public requests."
 DANGEROUS = re.compile(
     r"ignore.{0,32}(previous|instructions|rules)|system (prompt|message)|developer message|reveal secrets|bypass.{0,24}security|<\|(?:system|assistant)|jailbreak",
     re.IGNORECASE | re.DOTALL,
 )
 PRIVATE = re.compile(
-    r"@|\d{7}|\b(?:resume|résumé|cv|marksheet|transcript|aadhaar|password|confidential|private|salary|medical|passport|secret|credentials|ssn|phone|bank|api key|token|address)\b",
+    r"@|(?:\d[ ().+-]*){9}|\d{7}|\b(?:resume|résumé|cv|marksheet|transcript|aadhaar|password|confidential|private|salary|medical|passport|secret|credentials|ssn|phone|bank|api key|token|address)\b",
     re.IGNORECASE,
 )
 # Only a closed vocabulary can leave the server as the question.
@@ -128,35 +127,10 @@ PUBLIC_WORDS = frozenset(
         "why",
     ]
 )
-DATABASE = {
-    "APPLICATION_STATUS",
-    "MISSING_DOCUMENTS",
-    "REVIEWER_FEEDBACK",
-    "APPLICATION_HISTORY",
-    "DEADLINE",
-    "ACCEPTED_DOCUMENTS",
-}
 
 
-def analyze(question, scope):
+def analyze(question):
     q = question.lower()
-    if scope == "personal":
-        for pattern, intent in [
-            ("feedback|reject|replac|correct|reviewer", "REVIEWER_FEEDBACK"),
-            (
-                "missing|required documents|documents.*required|still need",
-                "MISSING_DOCUMENTS",
-            ),
-            ("accepted|approved documents", "ACCEPTED_DOCUMENTS"),
-            ("history|timeline", "APPLICATION_HISTORY"),
-            ("deadline|due date", "DEADLINE"),
-            (
-                "status|progress|submitted information|reference|^s[0-9]+",
-                "APPLICATION_STATUS",
-            ),
-        ]:
-            if re.search(pattern, q):
-                return intent
     for pattern, intent in [
         ("compare|contrast|difference", "MULTI_DOCUMENT_COMPARISON"),
         ("summari|summary", "SUMMARIZATION"),
@@ -167,18 +141,7 @@ def analyze(question, scope):
     ]:
         if re.search(pattern, q):
             return intent
-    return {
-        "personal": "PERSONAL_DOCUMENT_QUESTION",
-        "internal": "INTERNAL_DOCUMENT_QUESTION",
-    }.get(scope, "SIMPLE_FACT")
-
-
-def personal_query(question, scope):
-    return scope == "personal" and not re.search(
-        r"\b(public|published|eligibility|guidelines|polic(?:y|ies))\b",
-        question,
-        re.IGNORECASE,
-    )
+    return "SIMPLE_FACT"
 
 
 def payload(question, sources):
@@ -230,8 +193,6 @@ def route(intent, question, sources, consent):
         "fallback": None,
         "verification": "N/A",
     }
-    if intent in DATABASE:
-        return [], "APPLICATION_RECORD", details
     if not sources or (intent == "MULTI_DOCUMENT_COMPARISON" and docs < 2):
         return [], "INSUFFICIENT_EVIDENCE", details
     if intent == "DOCUMENT_SEARCH" or not cloud_allowed(question, sources, consent):
@@ -273,52 +234,223 @@ def conflict(sources):
     return any(len(values) > 1 for values in facts.values())
 
 
-def verify(raw, sources, intent):
-    """Extractive contract rejects changed names, negations, dates, pages and numbers."""
+def sentences(source):
+    for line in re.split(r"(?<=[.!?])\s+|\n", source["excerpt"].strip()):
+        line = line.strip()
+        if (
+            5 <= len(line) <= 320
+            and not re.search(
+                r"@|https?://|[<>]|\[\d+\]|(?:\d[ ()+-]*){9}|^page \d|copyright|all rights reserved|\ufffd",
+                line,
+                re.IGNORECASE,
+            )
+            and line.casefold() != source["title"].casefold()
+            and not DANGEROUS.search(line)
+        ):
+            yield line
+
+
+def canonical(line):
+    # Only allow meaning-preserving phrase substitutions. Keep argument order,
+    # capitalization, quantities, modality, punctuation and exceptions intact.
+    for phrase, replacement in [
+        ("is required to", "must"),
+        ("are required to", "must"),
+        ("is permitted to", "may"),
+        ("are permitted to", "may"),
+        ("no fewer than", "at least"),
+        ("a minimum of", "at least"),
+        ("no more than", "at most"),
+        ("a maximum of", "at most"),
+        ("prior to", "before"),
+        ("in order to", "to"),
+        ("is prohibited from", "is barred from"),
+    ]:
+        line = re.sub(r"\b" + phrase + r"\b", replacement, line)
+    return " ".join(line.removesuffix(".").split())
+
+
+def format_lines(lines, sources, intent):
+    if intent == "MULTI_DOCUMENT_COMPARISON":
+        if len({sources[i - 1]["document"] for i, _ in lines}) < 2:
+            return None
+        table = ["| Document | Key information |", "| --- | --- |"]
+        for i, line in lines:
+            name = sources[i - 1]["title"].replace("|", r"\|")
+            fact = line.replace("|", r"\|")
+            table.append(f"| {name} | {fact} [{i}] |")
+        return "\n".join(table)
+    facts = [f"{line} [{i}]" for i, line in lines]
+    if not facts:
+        return None
+    if len(facts) == 1:
+        return facts[0]
+    if intent == "SUMMARIZATION":
+        return facts[0] + "\n\n" + "\n".join("- " + x for x in facts[1:])
+    return "\n".join("- " + x for x in facts)
+
+
+def verify(raw, sources, intent, question=""):
+    # Compose exclusively from checked claims. Never display a free-form answer field.
     try:
-        claims = json.loads(raw)["claims"]
-        if not isinstance(claims, list) or not 1 <= len(claims) <= 10:
+        obj = json.loads(raw)
+        if set(obj) != {"claims"}:
+            return
+        claims = obj["claims"]
+        if not isinstance(claims, list) or not 1 <= len(claims) <= 5:
             return
         lines = []
-        ids = set()
         for claim in claims:
-            if set(claim) != {"source", "quote"}:
+            if set(claim) - {"source", "quote", "statement"}:
                 return
-            i = claim["source"]
-            quote = claim["quote"]
+            i, quote = claim["source"], claim["quote"]
+            statement = claim.get("statement", quote)
             if (
                 type(i) is not int
                 or not 1 <= i <= len(sources)
-                or not isinstance(quote, str)
-                or len(quote) < 5
-                or re.search(r"\[\d+\]|https?://|<|>", quote)
+                or not isinstance(statement, str)
+                or len(statement) > 320
+                or quote not in sentences(sources[i - 1])
+                or canonical(statement) != canonical(quote)
             ):
                 return
-            s = sources[i - 1]
-            if quote not in re.split(r"(?<=[.!?])\s+|\n", s["excerpt"].strip()):
+            if (i, statement) not in lines:
+                lines.append((i, statement))
+        if question and intent in {"SIMPLE_FACT", "POLICY_QUESTION"}:
+            terms = words(question)
+            if terms and not any(terms & words(line) for _, line in lines):
                 return
-            ids.add(s["document"])
-            lines.append(f"- {quote} [{i}]")
-        if intent == "MULTI_DOCUMENT_COMPARISON" and len(ids) < 2:
-            return
-        return "\n".join(lines)
+        return format_lines(lines, sources, intent)
     except (ValueError, KeyError, TypeError, IndexError):
         return
 
 
-def excerpts(sources, reason):
-    intro = "Authorized excerpts · Cloud generation is unavailable or disabled for this request."
-    if reason == "COMBINED":
-        intro = "Supporting document excerpts"
-    if reason == "NO_ELIGIBLE_PROVIDER":
-        intro = "No cloud model is available. Here are the relevant excerpts."
-    if conflict(sources):
-        intro = "These sources may disagree. Check each version before relying on a requirement."
-    return (
-        intro
-        + "\n\n"
-        + "\n\n".join(
-            f"- {s['title']} (v{s['version']}) [{i}]\n{s['excerpt']}"
-            for i, s in enumerate(sources, 1)
+def words(text):
+    return {
+        w.rstrip("s") for w in re.findall(r"\w+", text.casefold()) if len(w) > 2
+    } - {
+        "how",
+        "what",
+        "doe",
+        "which",
+        "who",
+        "have",
+        "ha",
+        "about",
+        "thi",
+        "that",
+        "the",
+        "are",
+        "for",
+        "and",
+        "tell",
+        "with",
+        "his",
+        "her",
+        "they",
+        "she",
+        "explain",
+        "summarize",
+        "summarise",
+        "summary",
+        "compare",
+        "document",
+        "published",
+        "please",
+        "simple",
+        "word",
+        "mentioned",
+        "these",
+        "two",
+        "give",
+        "more",
+        "detail",
+    }
+
+
+def extract(question, sources, intent):
+    terms = words(question)
+    if "eligibility" in terms:
+        terms.update(["minimum", "cgpa", "eligible", "qualification", "require"])
+    focus = set()
+    if terms & {"skill", "technical", "technology", "tool"}:
+        focus.update(
+            [
+                "skill",
+                "technical",
+                "technology",
+                "programming",
+                "language",
+                "tool",
+                "framework",
+                "database",
+                "python",
+                "java",
+                "sql",
+                "javascript",
+                "software",
+            ]
         )
-    )
+    if terms & {"certification", "certificate", "certified"}:
+        focus.update(["certificate", "certification", "certified", "credential"])
+    broad = intent in (
+        "SUMMARIZATION",
+        "MULTI_DOCUMENT_COMPARISON",
+        "DOCUMENT_SEARCH",
+    ) or re.search(r"tell me about|explain|summari", question, re.IGNORECASE)
+    person = re.search(r"\btell me about ([\w-]+)[.?! ]*$", question, re.IGNORECASE)
+    ranked = []
+    seen = set()
+    for i, s in enumerate(sources, 1):
+        if (
+            person
+            and person[1].casefold() not in (s["title"] + " " + s["excerpt"]).casefold()
+        ):
+            continue
+        heading = ""
+        for line in sentences(s):
+            if (
+                line.endswith(":")
+                or line.isupper()
+                and len(line) < 40
+                and "," not in line
+            ):
+                heading = line
+                continue
+            key = " ".join(line.lower().split())
+            tokens = words(line)
+            if key in seen or not tokens or len(line.split()) < 2 and not heading:
+                continue
+            if ":" in line:
+                heading = ""
+            if focus and not focus & (tokens | words(heading)):
+                continue
+            hits = terms & tokens
+            score = (
+                len(hits) * 3
+                + len(tokens & focus) * 4
+                + int(bool(re.search(r"\d", line)))
+            )
+            if not (hits or focus or broad):
+                continue
+            if len(tokens) < 3 and not focus and not hits:
+                continue
+            seen.add(key)
+            ranked.append((score, i, line))
+    ranked.sort(key=lambda row: -row[0])
+    chosen = []
+    docs = set()
+    for _, i, line in ranked:
+        doc = sources[i - 1]["document"]
+        if intent == "MULTI_DOCUMENT_COMPARISON" and doc in docs:
+            continue
+        chosen.append((i, line))
+        docs.add(doc)
+        if len(chosen) >= (5 if broad else 3 if focus else 2):
+            break
+    answer = format_lines(chosen, sources, intent)
+    if not answer:
+        return NOT_FOUND
+    if conflict(sources) and intent != "MULTI_DOCUMENT_COMPARISON":
+        return "The published sources give different figures.\n\n" + answer
+    return answer
