@@ -1,8 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
-import { FilePreview } from '../documents/FilePreview'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import Markdown from 'react-markdown'
-import gfm from 'remark-gfm'
+
 import {
   BookOpen,
   MessageSquarePlus,
@@ -15,44 +13,19 @@ import { useAuth } from '../../hooks/useAuth'
 import { useResource } from '../../hooks/useResource'
 
 const chats = '/api/ai/conversations'
-const label = {
-  database: 'Application records',
-  excerpts: 'Document knowledge base',
-  combined: 'Application request and document knowledge base',
-  abstain: 'Assistant',
-  groq: 'Generated with Groq',
-  gemini: 'Generated with Gemini',
-}
-const prompts = {
-  public: [
-    'Which requests are currently open?',
-    'What is the application deadline?',
-    'Which documents are required?',
-    'What are the eligibility requirements?',
-    'How can I apply?',
-  ],
-  personal: [
-    'What is my application status?',
-    'Which documents are missing?',
-    'What feedback did the reviewer provide?',
-    'What are the published eligibility requirements?',
-  ],
-  internal: [
-    'Find the annual leave policy',
-    'Summarize the published guidelines',
-    'Compare eligibility requirements',
-  ],
+const loadAnswer = () => import('./Answer')
+const Answer = lazy(loadAnswer)
+const errors = {
+  401: 'Sign in again to continue.',
+  403: 'You do not have permission to view this information.',
+  404: 'This organization or conversation is unavailable.',
+  409: 'The information changed. Please ask again.',
+  422: 'Check your question and try again.',
+  429: 'Too many requests. Please wait a moment.',
 }
 const date = (value) => new Date(value).toLocaleString()
 const cite = (s) =>
-  s.title +
-  ' · v' +
-  s.version +
-  (s.page ? ' · p. ' + s.page : '') +
-  (s.section ? ' · ' + s.section : '') +
-  (s.published
-    ? ' · Published ' + new Date(s.published).toLocaleDateString()
-    : '')
+  s.title + ' · v' + s.version + (s.page ? ' · p. ' + s.page : '')
 
 async function stream(body, signal, progress) {
   const { data } = await api.post('/api/ai/stream', body, {
@@ -109,9 +82,7 @@ function RequestCard({ item, choose }) {
       </div>
       <div className="actions">
         <Link className="btn" to={item.link}>
-          {item.link.startsWith('/my-submissions/')
-            ? 'View application'
-            : 'View request'}
+          View request
         </Link>
         {item.can_apply && (
           <Link className="btn primary" to={item.link}>
@@ -132,20 +103,20 @@ function RequestCard({ item, choose }) {
   )
 }
 
-function Response({ message: m, preview, notice, follow }) {
+function Response({ params, message: m, preview, notice, follow }) {
+  const grouped = Object.groupBy(m.sources, (source) => source.document)
   const [feedback, vote] = useState(m.helpful)
   async function rate(helpful) {
     try {
-      await api.post('/api/ai/messages/' + m.id + '/feedback', { helpful })
+      await api.post('/api/ai/messages/' + m.id + '/feedback?' + params, {
+        helpful,
+      })
       vote(helpful)
       notice('Feedback saved')
     } catch (e) {
       notice(e.message)
     }
   }
-  const safe = m.answer.replace(/\[(\d+)\]/g, (text, n) =>
-    m.sources[n - 1] ? '[' + n + '](#citation-' + n + ')' : text,
-  )
   return (
     <article className="space-y-3 py-4 text-sm [overflow-wrap:anywhere]">
       <p className="ml-auto w-fit max-w-[90%] rounded-xl bg-teal-500/10 px-4 py-3 whitespace-pre-wrap">
@@ -153,36 +124,24 @@ function Response({ message: m, preview, notice, follow }) {
       </p>
       <div className="flex gap-2 items-center text-muted text-xs">
         <Sparkles size={15} className="text-brand" />
-        {m.provider === 'combined'
-          ? label.combined
-          : m.label || label[m.provider]}{' '}
-        · {date(m.created)}
+        {m.label || 'Assistant'} &middot; {date(m.created)}
       </div>
-      <div className="space-y-2 overflow-x-auto [&_li]:ml-5 [&_ul]:list-disc [&_ol]:list-decimal [&_td]:p-2 [&_td]:border [&_th]:p-2">
-        <Markdown
-          skipHtml
-          remarkPlugins={[gfm]}
-          disallowedElements={['img', 'input']}
-          components={{
-            a: ({ href, children }) => {
-              const n = Number(href?.match(/^#citation-(\d+)$/)?.[1])
-              return m.sources[n - 1] ? (
-                <button
-                  type="button"
-                  className="text-brand font-semibold"
-                  onClick={() => preview(m.sources[n - 1], m.question)}
-                >
-                  [{n}]
-                </button>
-              ) : (
-                <span>{children}</span>
-              )
-            },
-          }}
-        >
-          {safe}
-        </Markdown>
-      </div>
+      <Suspense fallback={<p>{m.answer}</p>}>
+        <Answer message={m} preview={preview} />
+      </Suspense>
+      {m.clarify && follow && (
+        <div className="actions">
+          {m.sources.map((s) => (
+            <button
+              className="btn"
+              key={s.id}
+              onClick={() => follow(m.question, s.document)}
+            >
+              {s.title}
+            </button>
+          ))}
+        </div>
+      )}
       {m.cards?.map((item) => (
         <RequestCard
           key={item.id}
@@ -190,21 +149,38 @@ function Response({ message: m, preview, notice, follow }) {
           choose={m.cards.length > 1 ? follow : null}
         />
       ))}
-      {m.sources.map((s, i) => (
-        <button
-          key={s.id}
-          type="button"
-          className="block text-left w-full rounded-md border border-line p-3 hover:border-teal-500"
-          onClick={() => preview(s, m.question)}
-        >
-          <span className="text-brand font-medium">
-            [{i + 1}] {cite(s)}
-          </span>
-          <span className="mt-1 block text-xs text-muted line-clamp-2">
-            {s.excerpt}
-          </span>
-        </button>
-      ))}
+      {!!m.sources.length && (
+        <details className="rounded-lg border border-line px-3 py-2">
+          <summary className="cursor-pointer text-xs font-semibold text-brand">
+            Sources ({Object.keys(grouped).length})
+          </summary>
+          {Object.values(grouped).map((group) => (
+            <div
+              key={group[0].document}
+              className="mt-2 space-y-1 border-t border-line pt-2"
+            >
+              <strong>{group[0].title}</strong>
+              {group.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className="flex w-full gap-2 text-left text-sm text-brand hover:underline"
+                  onClick={() => preview(s, m.question)}
+                >
+                  [{m.sources.indexOf(s) + 1}] Preview{' '}
+                  {s.page ? 'page ' + s.page : 'passage'} &middot; v{s.version}
+                </button>
+              ))}
+              <Link
+                className="text-xs underline"
+                to={'/explore/documents/' + group[0].document}
+              >
+                Open document
+              </Link>
+            </div>
+          ))}
+        </details>
+      )}
       <div className="actions text-xs text-muted">
         <button
           type="button"
@@ -246,11 +222,11 @@ function History({ params, revision, select, current, disabled, notify }) {
     try {
       if (remove) {
         if (!confirm('Delete this conversation?')) return
-        await api.delete(chats + '/' + c.id)
+        await api.delete(chats + '/' + c.id + '?' + params)
       } else {
         const title = prompt('Conversation name', c.title)?.trim()
         if (!title) return
-        await api.patch(chats + '/' + c.id, { title })
+        await api.patch(chats + '/' + c.id + '?' + params, { title })
       }
       select(remove && current === c.id ? null : current, true)
     } catch (e) {
@@ -259,10 +235,6 @@ function History({ params, revision, select, current, disabled, notify }) {
   }
   return (
     <fieldset disabled={disabled} className="min-w-0 space-y-3">
-      <button type="button" className="btn w-full" onClick={() => select(null)}>
-        <MessageSquarePlus />
-        New chat
-      </button>
       <label className="field">
         <input
           type="search"
@@ -322,9 +294,23 @@ function History({ params, revision, select, current, disabled, notify }) {
   )
 }
 
-export function Assistant({ org, scope = 'internal', application }) {
+export default function Assistant({ profile, requests, latest }) {
   const { isAuthenticated: signed } = useAuth()
-  const context = { org, scope, ...(application ? { application } : {}) }
+  const org = profile.organization_id
+  const context = { org, scope: 'public' }
+  const [history, toggle] = useState(false)
+  const prompts = [
+    'What does this organization do?',
+    ...(requests
+      ? [
+          'Which applications are open?',
+          'What documents are required?',
+          'What is the application deadline?',
+          'How can I apply?',
+        ]
+      : []),
+    ...(latest ? [('Summarize ' + latest.title).slice(0, 600)] : []),
+  ]
   const params = new URLSearchParams(context).toString()
   const [chat, setChat] = useState(null),
     [messages, setMessages] = useState([]),
@@ -357,6 +343,8 @@ export function Assistant({ org, scope = 'internal', application }) {
       bump((n) => n + 1)
       if (id === chat) return
     }
+    previewRequest.current?.abort()
+    dialog.current?.close()
     if (p === 1) {
       setMessages([])
       write('')
@@ -368,23 +356,28 @@ export function Assistant({ org, scope = 'internal', application }) {
     notify('')
     move(p)
     if (!id) return
+    const ctrl = (pending.current = new AbortController())
     status('Opening conversation')
     try {
-      const { data } = await api.get(chats + '/' + id + '?page=' + p)
+      const { data } = await api.get(
+        chats + '/' + id + '?' + params + '&page=' + p,
+        {
+          signal: ctrl.signal,
+        },
+      )
+      if (ctrl.signal.aborted) return
       older(data.length === 20)
       setMessages((old) => (p === 1 ? data : [...data, ...old]))
     } catch (e) {
-      fail(e.message)
-      setChat(null)
+      if (!ctrl.signal.aborted)
+        fail(errors[e.status] || 'Could not load messages. Please retry.')
+      if (p === 1) setChat(null)
     } finally {
+      pending.current = null
       status('')
     }
   }
-  async function send(value) {
-    if (!org) {
-      fail('Open an organization or application before asking a question.')
-      return
-    }
+  async function send(value, documentId = null) {
     const question = value.trim()
     if (question.length < 2 || pending.current || progress) return
     const controller = new AbortController()
@@ -392,6 +385,7 @@ export function Assistant({ org, scope = 'internal', application }) {
     write('')
     fail('')
     notify('')
+    void loadAnswer().catch(() => {})
     status('Connecting')
     try {
       let id = chat
@@ -406,6 +400,15 @@ export function Assistant({ org, scope = 'internal', application }) {
           chat: id,
           question,
           consent,
+          selected_document:
+            documentId ||
+            (!signed &&
+            /\b(he|his|she|her|it|this resume|this document|this notice|what about)\b/i.test(
+              question,
+            ) &&
+            new Set(messages.at(-1)?.sources.map((s) => s.document)).size === 1
+              ? messages.at(-1).sources[0].document
+              : null),
           selected_request: signed ? null : (messages.at(-1)?.selected ?? null),
           previous: signed ? '' : messages.at(-1)?.question || '',
         },
@@ -418,7 +421,14 @@ export function Assistant({ org, scope = 'internal', application }) {
       }
     } catch (e) {
       write(question)
-      if (!controller.signal.aborted) fail(e.message)
+      if (!controller.signal.aborted)
+        fail(
+          errors[e.status] ||
+            (e instanceof Error &&
+            !(e instanceof TypeError || e instanceof SyntaxError)
+              ? e.message
+              : 'Connection interrupted. Please retry.'),
+        )
     } finally {
       pending.current = null
       status('')
@@ -435,18 +445,18 @@ export function Assistant({ org, scope = 'internal', application }) {
       if (ctrl.signal.aborted) return
       show({ ...data, q })
       dialog.current.showModal()
-    } catch (e) {
-      if (!ctrl.signal.aborted) notify(e.message)
+    } catch {
+      if (!ctrl.signal.aborted) notify('This source is no longer available.')
     }
   }
   return (
     <section
       className={
-        'panel grid gap-5 min-w-0 ' +
-        (signed ? 'md:grid-cols-[13rem_minmax(0,1fr)]' : '')
+        'panel grid gap-5 min-w-0 [overflow-wrap:anywhere] ' +
+        (signed && history ? 'md:grid-cols-[13rem_minmax(0,1fr)]' : '')
       }
     >
-      {signed && (
+      {signed && history && (
         <History
           params={params}
           current={chat}
@@ -457,25 +467,42 @@ export function Assistant({ org, scope = 'internal', application }) {
         />
       )}
       <div className="min-w-0 space-y-4">
-        <div className="spread">
+        <div className="spread flex-wrap gap-2">
           <h2 className="flex items-center gap-2">
-            <BookOpen size={18} className="text-brand" />
-            {scope === 'personal'
-              ? 'Application assistant'
-              : scope === 'public'
-                ? 'Ask AI'
-                : 'AI Assistant'}
+            {profile.logo_url ? (
+              <img
+                alt=""
+                className="size-8 rounded-md object-cover"
+                src={profile.logo_url}
+              />
+            ) : (
+              <BookOpen size={18} className="text-brand" />
+            )}
+            Ask {profile.name}
           </h2>
-          {!signed && (
+          <div className="actions">
+            <small className="text-brand flex items-center gap-1">
+              <Sparkles size={14} /> AI assistant
+            </small>
+            {signed && (
+              <button
+                className="btn"
+                aria-expanded={history}
+                onClick={() => toggle(!history)}
+              >
+                History
+              </button>
+            )}
             <button
               type="button"
               className="btn"
               disabled={!!progress}
               onClick={() => select(null)}
             >
+              <MessageSquarePlus size={16} />
               New chat
             </button>
-          )}
+          </div>
         </div>
         <div className="overflow-y-auto max-h-[55vh] pr-1" aria-live="polite">
           {more && (
@@ -490,20 +517,21 @@ export function Assistant({ org, scope = 'internal', application }) {
           )}
           {!messages.length && !progress && (
             <div className="py-6 space-y-4">
+              <h3 className="font-semibold text-lg">
+                How can I help you with {profile.name}?
+              </h3>
               <p className="text-sm text-muted">
-                {scope === 'personal'
-                  ? 'Check your records or search your files and published guidance.'
-                  : scope === 'public'
-                    ? 'Ask about this organization, its applications and published documents.'
-                    : 'Search documents available to you in this workspace.'}{' '}
+                Ask about this organization
+                {latest ? ', its published documents' : ''}
+                {requests ? ' and application requirements' : ''}.{' '}
                 {!signed && 'This conversation is temporary.'}
               </p>
               <div className="actions">
-                {prompts[scope].map((q) => (
+                {prompts.map((q) => (
                   <button
                     type="button"
                     key={q}
-                    className="btn text-left"
+                    className="btn text-left whitespace-normal max-w-full"
                     onClick={() => send(q)}
                   >
                     {q}
@@ -514,6 +542,7 @@ export function Assistant({ org, scope = 'internal', application }) {
           )}
           {messages.map((m, i) => (
             <Response
+              params={params}
               key={m.id || i}
               message={m}
               preview={preview}
@@ -565,61 +594,65 @@ export function Assistant({ org, scope = 'internal', application }) {
           </p>
         )}
         {note && <small role="status">{note}</small>}
-        <label className="field">
-          <textarea
-            rows={3}
-            value={draft}
-            disabled={!!progress}
-            maxLength={600}
-            placeholder="Ask a question…  Shift + Enter for a new line"
-            onChange={(e) => write(e.target.value)}
-            onKeyDown={(e) => {
-              if (
-                e.key === 'Enter' &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault()
-                send(draft)
-              }
-            }}
-          />
-        </label>
-        <div className="spread gap-3 flex-wrap">
-          <label className="text-xs text-muted max-w-md">
-            <input
-              type="checkbox"
-              checked={consent}
+        <div className="sticky bottom-0 bg-surface space-y-2 py-2">
+          <label className="field">
+            <textarea
+              aria-label="Ask a question"
+              className="[field-sizing:content] max-h-36 min-h-12 resize-none"
+              rows={1}
+              value={draft}
               disabled={!!progress}
-              onChange={(e) => allow(e.target.checked)}
-            />{' '}
-            Allow AI-generated answers using public documents
-            <span className="block mt-1">
-              Without this option, you can still search documents and ask about
-              applications, deadlines and requirements.
-            </span>
+              maxLength={600}
+              placeholder="Ask a question…  Shift + Enter for a new line"
+              onChange={(e) => write(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault()
+                  send(draft)
+                }
+              }}
+            />
           </label>
-          {progress ? (
-            <button
-              type="button"
-              className="btn"
-              disabled={!pending.current}
-              onClick={() => pending.current?.abort()}
-            >
-              <Square />
-              Stop
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn primary"
-              disabled={draft.trim().length < 2}
-              onClick={() => send(draft)}
-            >
-              <Send />
-              Send
-            </button>
-          )}
+          <div className="spread gap-3 flex-wrap">
+            <label className="text-xs text-muted max-w-md">
+              <input
+                type="checkbox"
+                checked={consent}
+                disabled={!!progress}
+                onChange={(e) => allow(e.target.checked)}
+              />{' '}
+              Use AI-generated answers
+              <span className="block mt-1">
+                Allow Groq or Gemini to process this question and approved
+                public information.
+              </span>
+            </label>
+            {progress ? (
+              <button
+                type="button"
+                className="btn"
+                disabled={!pending.current}
+                onClick={() => pending.current?.abort()}
+              >
+                <Square />
+                Stop
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn primary"
+                disabled={draft.trim().length < 2}
+                onClick={() => send(draft)}
+              >
+                <Send />
+                Send
+              </button>
+            )}
+          </div>
         </div>
         <dialog
           ref={dialog}
@@ -641,17 +674,10 @@ export function Assistant({ org, scope = 'internal', application }) {
                     ),
                   )}
               </p>
-              {source.preview && (
-                <FilePreview
-                  path={source.preview}
-                  type={source.mime}
-                  name={source.filename || source.title}
-                />
-              )}
               <div className="actions">
                 {source.reader && (
                   <Link className="btn" to={source.reader}>
-                    Open reader
+                    Open document
                   </Link>
                 )}
                 <button
