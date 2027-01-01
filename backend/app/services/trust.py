@@ -143,7 +143,18 @@ def normalize(s):
     return "".join(c for c in unicodedata.normalize("NFKC", s or "").casefold() if c.isalnum())
 
 
-def flags(db, r):
+def comparison_rows(db):
+    # Reuse only within the current response. No cross-request or tenant cache.
+    applications = db.query(
+        Application.id, Application.approved_tenant_id, Application.application
+    ).filter(
+        Application.status.in_(["pending", "approved"]),
+        Application.stage.in_(REVIEW | {"approved", "ready"}),
+    )
+    return applications.all(), db.query(Tenant.id, Tenant.name).all()
+
+
+def flags(db, r, comparisons=None):
     """
     Informational duplicate warnings for Superadmin review only.
     Never blocks approval and ignores common email providers, industries,
@@ -152,11 +163,10 @@ def flags(db, r):
     a = r.application or {}
     warnings = set()
     legal_name = a.get("legal_name") or r.organization_name
-    for row in db.query(Application.id, Application.approved_tenant_id, Application.application).filter(
-        Application.id != r.id,
-        Application.status.in_(["pending", "approved"]),
-        Application.stage.in_(REVIEW | {"approved", "ready"}),
-    ):
+    applications, tenants = comparisons or comparison_rows(db)
+    for row in applications:
+        if row.id == r.id:
+            continue
         if r.target_id and row.approved_tenant_id == r.target_id:
             continue
         other = row.application or {}
@@ -175,7 +185,7 @@ def flags(db, r):
             >= 0.88
         ):
             warnings.add("A similar organization already exists. Please review the organization details before approving.")
-    for org in db.query(Tenant.id, Tenant.name):
+    for org in tenants:
         if org.id == r.target_id:
             continue
         if (
