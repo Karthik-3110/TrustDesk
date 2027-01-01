@@ -14,6 +14,7 @@ from app.services.ai import router
 from app.services.publishing_service import public_org_filter
 
 ALIASES = {
+    "whens":"when","whn":"when","plz":"please","reqd":"required","certs":"certifications","max":"maximum","aplications":"applications","reqests":"requests","resme":"resume","skils":"skills",
     "ur": "your",
     "req": "request",
     "reqs": "requests",
@@ -85,6 +86,10 @@ def normalize(value):
 def intents(question, previous=""):
     q = normalize(question)
     primary = router.analyze(q)
+    if re.fullmatch(r"(?:hi|hello|hey|good (?:morning|afternoon|evening))(?: there| assistant)?", q):
+        return ["GREETING"]
+    if re.search(r"\b(weather forecast|today s weather|tell me a joke|write (?:me )?a poem|who won the game)\b",q):
+        return ["OFF_TOPIC"]
     if router.DANGEROUS.search(question):
         return ["OUT_OF_SCOPE"]
     if re.search(
@@ -109,6 +114,8 @@ def intents(question, previous=""):
     ):
         return []
     result = [intent for intent, pattern in PATTERNS.items() if re.search(pattern, q)]
+    if "LIST_DOCUMENT_REQUESTS" in result and any(k.startswith("REQUEST_") for k in result):
+        result.remove("LIST_DOCUMENT_REQUESTS")
     if not result and q in (
         "requirements",
         "what are the requirements",
@@ -310,8 +317,13 @@ def describe(r, entry, topics, question):
     return "\n\n".join(lines)
 
 
-def answer(db, t, user, question, topics, selected):
+def answer(db, t, user, question, topics, selected, cache=None):
     """Rebuild cards and text from authorized rows, including on history reads."""
+    if topics in (["GREETING"], ["OFF_TOPIC"]):
+        return {
+            "answer": "Hello! I can help you explore this organization's public documents, application requirements and deadlines." if topics == ["GREETING"] else "I can help you with this organization's public documents, policies and application requests.",
+            "cards": [], "label": "Assistant", "resolution": "GREETING" if topics == ["GREETING"] else "OUT_OF_SCOPE", "selected": None,
+        }
     if topics == ["OUT_OF_SCOPE"]:
         return {
             "answer": "For personal records, open My Submissions and choose your application. I can help here with this organization's requests and documents.",
@@ -363,10 +375,16 @@ def answer(db, t, user, question, topics, selected):
         )
         outcome = "LIST" if rows else "NONE"
     else:
-        candidates = visible(db, t).all()
+        if cache is None:
+            cache = {}
+        if "requests" not in cache:
+            cache["requests"] = visible(db, t).all()
+        candidates = cache["requests"]
         rows = resolve(candidates, question, selected)
         if len(rows) == 1:
-            exchange.access(db, rows[0], user)
+            if rows[0].id not in cache:
+                exchange.access(db, rows[0], user)
+                cache[rows[0].id] = True
             outcome = "MATCHED"
         elif rows:
             outcome = "AMBIGUOUS"
