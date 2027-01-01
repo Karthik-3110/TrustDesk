@@ -1,11 +1,14 @@
 import os
 import re
 from collections import defaultdict
+from difflib import SequenceMatcher
 from time import perf_counter
 
 from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.ai import Passage as P
+from app.db.models import DocumentVersion
 from app.services.ai import access, models, records, router
 from app.services.public_library_service import _extract_keywords
 
@@ -29,6 +32,7 @@ def title_matches(base, question):
     if not terms:
         return set()
     matches = {}
+    title_terms=set()
     query = func.to_tsquery("english", " | ".join(sorted(terms)[:24]))
     for did, title in (
         base.filter(P.search.op("@@")(query))
@@ -37,7 +41,21 @@ def title_matches(base, question):
     ):
         name = router.words(records.normalize(re.sub(r"\.\w{2,5}$", "", title)))
         if name & terms:
+            title_terms.update(name)
             matches[did] = (int(name <= terms), len(name & terms))
+    # Limit fuzzy lookup to explicit title/person prompts, never private metadata.
+    specific=terms-{"resume","policy","notice","file","skill","technical","certification","experience"}
+    if specific and not (specific & title_terms) and re.search(r"\b(resume|cv|tell me about|summari\w+|notice|policy)\b", question,re.IGNORECASE):
+        fuzzy=set()
+        for did,title in base.with_entities(P.document_id,P.title).distinct().limit(500):
+            name=router.words(records.normalize(title))
+            if all(any(w==n or len(w)>=5 and SequenceMatcher(None,w,n).ratio()>=0.84 for n in name) for w in specific):
+                fuzzy.add(did)
+        if fuzzy:
+            return fuzzy
+        if set(matches) and terms & {"resume","notice","policy"}:
+            # A generic title word alone cannot identify a named subject.
+            return set()
     if not matches:
         return set()
     if router.analyze(question) == "MULTI_DOCUMENT_COMPARISON":
@@ -59,17 +77,25 @@ def search(db, t, user, question, vector, *, hybrid=True, document=None, stats=N
     base = access.authorized(db, t, user).with_entities(P.id)
     matched = set()
     if hybrid:
-        matched = {document} if document else title_matches(base, question)
+        matched = set(document) if document else title_matches(base, question)
+        if matched and len(matched)>1 and re.search(r"\b(latest|newest|most recent)\b",question,re.IGNORECASE):
+            newest=base.with_entities(P.document_id).filter(P.document_id.in_(matched)).order_by(DocumentVersion.published_at.desc().nullslast(),P.document_id).first()
+            if newest:
+                matched={newest[0]}
         if matched:
             base = base.filter(P.document_id.in_(matched))
     start = perf_counter()
     semantic = []
     if vector is not None:
         distance = P.embedding.cosine_distance(vector)
-        semantic = [i for (i,) in base.order_by(distance, P.id).limit(TOP)]
+        try:
+            with db.begin_nested():
+                semantic = [i for (i,) in base.order_by(distance, P.id).limit(TOP)]
+        except (SQLAlchemyError,ValueError,RuntimeError) as exc:
+            stats["semantic_failure"]=type(exc).__name__
     stats["semantic_ms"] = round((perf_counter() - start) * 1000, 2)
     start = perf_counter()
-    terms = _extract_keywords(question)
+    terms = _extract_keywords(records.normalize(question))
     terms.extend(re.findall(r"\b\d+(?:\.\d+)?\b", question)[:8])
     keyword = []
     if hybrid and terms:
@@ -88,16 +114,23 @@ def search(db, t, user, question, vector, *, hybrid=True, document=None, stats=N
     return semantic, keyword
 
 
-def unique(items):
+def unique(items, comparison=False):
     seen = []
     for item in items:
         words = re.findall(r"\w+", item["excerpt"].lower())
         grams = set(zip(words, words[1:], words[2:])) or set(words)
         if not any(
-            len(grams & other) >= 0.8 * max(len(grams), len(other)) for other in seen
+            (not comparison or doc == item["document"])
+            and len(grams & other) >= 0.8 * max(len(grams), len(other))
+            for doc, other in seen
         ):
             yield item
-            seen.append(grams)
+            seen.append((item["document"], grams))
+
+
+def mentions(name, source):
+    tokens=set(records.normalize(source["title"]+" "+source["excerpt"]).split())
+    return name in tokens or len(name)>=5 and any(SequenceMatcher(None,name,t).ratio()>=0.84 for t in records.normalize(source["title"]).split())
 
 
 def rank(question, candidates, rerank=True, minimum=MIN_SCORE, focused=False):
@@ -116,31 +149,40 @@ def rank(question, candidates, rerank=True, minimum=MIN_SCORE, focused=False):
                 )
             )
         ]
+    intent=router.analyze(question)
+    terms = router.words(records.normalize(question))
+    broad = intent in {"SUMMARIZATION","MULTI_DOCUMENT_COMPARISON","DOCUMENT_SEARCH"} or bool(re.search(r"\b(explain|tell me about)\b",question,re.IGNORECASE))
+    # Keep exact names grounded even when a generic title (e.g. Resume) scores higher.
+    person = re.search(r"^(?:tell me about |summari[sz]e )([\w-]+)(?: s)?(?: resume)?$", records.normalize(question))
+    if person and person[1] not in {"the","this","his","her","that","my","a","resume","it","organization","policy","notice","document"}:
+        candidates=[s for s in candidates if mentions(person[1],s)]
     if rerank and candidates:
         scores = models.rerank(
             question, [s["title"] + "\n" + s["excerpt"] for s in candidates]
         )
-        terms = router.words(question)
         candidates = [
             s
             for score, s in sorted(zip(scores, candidates), key=lambda pair: -pair[0])
             if score >= minimum
             or codes
             or focused
-            and terms & router.words(s["title"] + " " + s["excerpt"])
+            and (broad or terms & router.words(s["title"] + " " + s["excerpt"]))
         ]
-    if router.analyze(question) == "MULTI_DOCUMENT_COMPARISON":
+    if not rerank:
+        candidates=[s for s in candidates if (focused and broad) or codes or
+            (terms and len(terms & router.words(s["title"]+" "+s["excerpt"])) >= max(1,len(terms)*0.5))]
+    if intent == "MULTI_DOCUMENT_COMPARISON":
         first = {}
         for c in candidates:
             first.setdefault(c["document"], c)
         candidates = list(first.values()) + [
             c for c in candidates if first[c["document"]] is not c
         ]
-    return list(unique(candidates))[:FINAL]
+    return list(unique(candidates,intent=="MULTI_DOCUMENT_COMPARISON"))[:FINAL]
 
 
 def vectorize(question):
     try:
         return models.embed([question])[0]
-    except (OSError, ValueError, ImportError, RuntimeError):
+    except (OSError, ValueError, ImportError, RuntimeError, TypeError):
         return None
