@@ -228,7 +228,15 @@ export function Knowledge({ org }) {
       </div>
       {data && (
         <>
-          <Totals values={data.totals} />
+          <Totals
+            values={{
+              'Eligible public documents': data.totals.eligible,
+              Indexed: data.totals.indexed,
+              Pending: data.totals.waiting,
+              Failed: data.totals.failed,
+              Excluded: data.totals.restricted,
+            }}
+          />
           <small>Last successful index · {date(data.last)}</small>
         </>
       )}
@@ -334,7 +342,11 @@ export function Knowledge({ org }) {
                             className="text-brand capitalize"
                             onClick={() => act(d, x)}
                           >
-                            {x.replace('-', ' ')}
+                            {x === 'restore'
+                              ? 'Include in AI'
+                              : x === 'exclude'
+                                ? 'Exclude from AI'
+                                : x.replace('-', ' ')}
                           </button>
                         ))}
                       </div>
