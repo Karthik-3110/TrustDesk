@@ -6,7 +6,6 @@ import { useOrganization } from '../../hooks/useOrganization'
 import {
   base,
   orgPath,
-  Stats,
   Loading,
   Pager,
   Identity,
@@ -14,13 +13,14 @@ import {
   Badge,
   words,
   iso,
+  local,
 } from './Shared'
 const titles = {
-  available: 'Available Requests',
-  invited: 'Invited Requests',
-  requests: 'Document Requests',
+  available: 'Requests',
+  invited: 'Requests',
+  requests: 'Requests',
   mine: 'My Submissions',
-  incoming: 'Incoming Submissions',
+  incoming: 'Submissions',
 }
 const appLabel = (status) =>
   status === 'DRAFT'
@@ -40,13 +40,14 @@ const statuses = [
   'REJECTED',
   'WITHDRAWN',
 ]
-export function Directory({ mode = 'available', slug }) {
+export function Directory({ mode = 'available', slug, initial }) {
   const { activeOrganization: org } = useOrganization(),
     { user } = useAuth(),
     [params] = useSearchParams()
   const [page, set] = useState(1),
     [fields, change] = useState(() => ({
-      request: params.get('request') || '',
+      request: slug ? '' : params.get('request') || '',
+      status: slug ? '' : params.get('status') || '',
     }))
   const manage = mode === 'requests',
     incoming = mode === 'incoming',
@@ -54,20 +55,34 @@ export function Directory({ mode = 'available', slug }) {
     staff = manage || incoming
   const query = new URLSearchParams({ page })
   for (const [k, v] of Object.entries(fields))
-    if (v) query.set(k, ['before', 'after'].includes(k) ? iso(v) : v)
+    if (v && k !== 'soon')
+      query.set(k, ['before', 'after'].includes(k) ? iso(v) : v)
   if (slug) query.set('org', slug)
-  const resource = useResource(
-    (staff ? orgPath(org) : base) + '/' + mode + '?' + query,
+  const first = initial && page === 1 && !Object.values(fields).some(Boolean)
+  const filtered = useResource(
+    first ? null : (staff ? orgPath(org) : base) + '/' + mode + '?' + query,
     0,
-    220,
+    fields.q ||
+      fields.organization ||
+      fields.category ||
+      fields.industry ||
+      fields.reviewer ||
+      fields.request
+      ? 220
+      : 0,
   )
+  const resource = first ? initial : filtered
   const data = resource.data
   function filter(k, label, options, type = 'text') {
     const props = {
       value: fields[k] || '',
       onChange: (e) => {
         set(1)
-        change({ ...fields, [k]: e.target.value })
+        change({
+          ...fields,
+          [k]: e.target.value,
+          ...(k === 'before' ? { soon: false } : {}),
+        })
       },
     }
     return (
@@ -107,7 +122,7 @@ export function Directory({ mode = 'available', slug }) {
             </div>
             {manage && (
               <Link className="btn primary" to="/organization/requests/new">
-                Create Request
+                Create request
               </Link>
             )}
             {incoming && org.permissions.includes('submissions.security') && (
@@ -115,81 +130,159 @@ export function Directory({ mode = 'available', slug }) {
                 Security review
               </Link>
             )}
-            {!staff && !apps && (
+            {apps && (
               <Link
                 className="btn"
-                to={mode === 'available' ? '/invited' : '/available'}
+                to={
+                  incoming
+                    ? '/organization/incoming/direct'
+                    : '/my-submissions/direct'
+                }
               >
-                {mode === 'available' ? titles.invited : titles.available}
+                {incoming ? 'Direct file inbox' : 'Direct uploads'}
               </Link>
             )}
           </div>
-          {(staff || apps) && <Stats org={staff ? org : null} compact />}
+          {!apps && !manage ? (
+            <nav className="tabs" aria-label="Request type">
+              {['available', 'invited'].map((k) => (
+                <Link
+                  key={k}
+                  aria-current={k === mode ? 'page' : undefined}
+                  to={'/personal/requests/' + k}
+                >
+                  {k === 'available' ? 'Available' : 'Invited'}
+                </Link>
+              ))}
+            </nav>
+          ) : (
+            staff && (
+              <div className="tabs">
+                {Object.entries({
+                  '': 'All',
+                  ...(manage
+                    ? { OPEN: 'Open', DRAFT: 'Drafts', CLOSED: 'Closed' }
+                    : {
+                        PENDING: 'Pending review',
+                        CORRECTION_REQUESTED: 'Replacement requested',
+                        APPROVED: 'Accepted',
+                        REJECTED: 'Rejected',
+                      }),
+                }).map(([status, label]) => (
+                  <button
+                    key={status}
+                    aria-pressed={(fields.status || '') === status}
+                    onClick={() => {
+                      change({ ...fields, status })
+                      set(1)
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )
+          )}
         </>
       )}
-      <div className="panel grid gap-3 sm:grid-cols-2 lg:grid-cols-4 items-end">
-        {filter('q', 'Search')}
-        {(apps || manage) &&
-          filter(
-            'status',
-            'Status',
-            manage
-              ? [
-                  'DRAFT',
-                  'SCHEDULED',
-                  'OPEN',
-                  'PAUSED',
-                  'CLOSED',
-                  'EXPIRED',
-                  'ARCHIVED',
-                ]
-              : statuses.slice(incoming ? 1 : 0),
+      <div className="tools">
+        <div className="grow">
+          {filter('q', incoming ? 'Applicant or request' : 'Search')}
+        </div>
+        {incoming && filter('request', 'Request title or number')}
+      </div>
+      <details>
+        <summary className="link">
+          Filters and sorting{' '}
+          {Object.entries(fields).some(
+            ([k, v]) => v && !['q', 'request'].includes(k),
+          )
+            ? '(active)'
+            : ''}
+        </summary>
+        <div className="grid gap-3 mt-3 sm:grid-cols-2 lg:grid-cols-4 items-end">
+          {(apps || manage) &&
+            filter(
+              'status',
+              'Status',
+              manage
+                ? [
+                    'DRAFT',
+                    'SCHEDULED',
+                    'OPEN',
+                    'PAUSED',
+                    'CLOSED',
+                    'EXPIRED',
+                    'ARCHIVED',
+                  ]
+                : incoming
+                  ? ['PENDING', ...statuses.slice(1)]
+                  : statuses,
+            )}
+          {manage && filter('visibility', 'Visibility', ['PUBLIC', 'PRIVATE'])}
+          {!apps && !manage && (
+            <>
+              {!slug && filter('organization', 'Organization name')}
+              {filter('category', 'Category')}
+              {filter('industry', 'Industry')}
+            </>
           )}
-        {manage && filter('visibility', 'Visibility', ['PUBLIC', 'PRIVATE'])}
-        {!apps && !manage && (
-          <>
-            {!slug && filter('organization', 'Organization name')}
-            {filter('category', 'Category')}
-            {filter('industry', 'Industry')}
-          </>
-        )}
-        {incoming && (
-          <>
-            {filter('request', 'Request title or number')}
-            {filter('reviewer', 'Reviewer')}
-            {filter('security', 'Security', ['SAFE', 'CLEARED'])}
-          </>
-        )}
-        {(apps || manage) &&
-          filter(
-            'after',
-            apps ? 'Submitted after' : 'Created after',
+          {incoming && (
+            <>
+              {filter('reviewer', 'Reviewer')}
+              {filter('security', 'Security', ['SAFE', 'CLEARED'])}
+            </>
+          )}
+          {!apps && !manage && (
+            <button
+              className="btn"
+              aria-pressed={!!fields.soon}
+              onClick={() => {
+                set(1)
+                change({
+                  ...fields,
+                  soon: !fields.soon,
+                  before: fields.soon
+                    ? ''
+                    : local(new Date(Date.now() + 7 * 86400000)),
+                  sort: 'deadline',
+                })
+              }}
+            >
+              Closing within 7 days
+            </button>
+          )}
+          {(apps || manage) &&
+            filter(
+              'after',
+              apps ? 'Submitted after' : 'Created after',
+              null,
+              'datetime-local',
+            )}
+          {filter(
+            'before',
+            apps ? 'Submitted before' : 'Deadline before',
             null,
             'datetime-local',
           )}
-        {filter(
-          'before',
-          apps ? 'Submitted before' : 'Deadline before',
-          null,
-          'datetime-local',
-        )}
-        {filter(
-          'sort',
-          'Sort',
-          apps
-            ? ['newest', 'oldest', 'submitted', 'name']
-            : ['newest', 'oldest', 'deadline', 'title'],
-        )}
-        <button
-          className="btn"
-          onClick={() => {
-            set(1)
-            change({})
-          }}
-        >
-          Clear filters
-        </button>
-      </div>
+          {filter(
+            'sort',
+            'Sort',
+            apps
+              ? ['newest', 'oldest', 'submitted', 'name']
+              : ['newest', 'oldest', 'deadline', 'title'],
+          )}
+          <button
+            className="btn"
+            onClick={() => {
+              set(1)
+              change({})
+            }}
+          >
+            Clear filters
+          </button>
+        </div>
+      </details>
       <Loading resource={resource} />
       {data?.items.length > 0 &&
         (apps ? (
@@ -204,7 +297,7 @@ export function Directory({ mode = 'available', slug }) {
                     ...(incoming ? ['Files · Security', 'Reviewer'] : []),
                     'Status',
                     'Submitted',
-                    'Updated',
+                    ...(!incoming ? ['Updated'] : []),
                     'Action',
                   ].map((x) => (
                     <th className="px-3 py-2" key={x}>
@@ -242,7 +335,7 @@ export function Directory({ mode = 'available', slug }) {
                       <Badge value={s.status} />
                     </td>
                     <td>{date(s.submitted)}</td>
-                    <td>{date(s.updated)}</td>
+                    {!incoming && <td>{date(s.updated)}</td>}
                     <td>
                       <Link
                         className="link"
@@ -252,7 +345,9 @@ export function Directory({ mode = 'available', slug }) {
                             : '/my-submissions/') + s.id
                         }
                       >
-                        {incoming ? 'View' : appLabel(s.status)}
+                        {incoming && s.user !== user?.id
+                          ? 'Review'
+                          : appLabel(s.status)}
                       </Link>
                     </td>
                   </tr>
@@ -264,7 +359,7 @@ export function Directory({ mode = 'available', slug }) {
           <div className="grid gap-4 lg:grid-cols-2">
             {data.items.map((r) => (
               <article className="panel stack break-words" key={r.id}>
-                <Identity r={r} />
+                {!manage && <Identity r={r} />}
                 <div className="spread">
                   <h2>{r.title || 'Untitled request'}</h2>
                   <Badge value={r.status} />
@@ -307,7 +402,23 @@ export function Directory({ mode = 'available', slug }) {
             ))}
           </div>
         ))}
-      <Pager data={data} page={page} set={set} />
+      {data?.total === 0 ? (
+        <p className="panel text-muted">
+          {Object.values(fields).some(Boolean)
+            ? 'No matches. Try clearing your filters.'
+            : manage
+              ? 'No requests yet. Create a request to start collecting documents.'
+              : incoming
+                ? 'Submitted applications will appear here.'
+                : apps
+                  ? 'Find a request to start your first application.'
+                  : mode === 'invited'
+                    ? 'No private request invitations yet.'
+                    : 'No open requests right now.'}
+        </p>
+      ) : (
+        <Pager data={data} page={page} set={set} />
+      )}
     </section>
   )
 }
