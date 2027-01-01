@@ -4,9 +4,25 @@ TrustDesk is a multi-tenant document workspace. Approved organizations manage me
 
 Organizations need to separate public resources from confidential applications while tracking who reviewed each version. TrustDesk keeps publication, file screening and submission decisions separate.
 
+## Workspaces
+
+After signing in, use the selector at the top of the sidebar to switch between **Personal Workspace** and your active organizations. Open the menu on small screens or use the panel button to collapse the desktop sidebar. Organization links include `?org=<organization_id>` so refresh and browser history restore the same workspace. The API checks membership and permissions independently for every protected operation.
+
+| Workspace | Navigation | Common tasks |
+| --- | --- | --- |
+| Personal | Overview, Explore, Requests, My Submissions | Accept a team invitation, apply for a workspace, find a verified organization, submit an application or replace a document. |
+| Organization | Dashboard, Documents, Requests, Submissions, Team, Settings | Publish documents, collect applications, review submissions and manage people and visibility. Available sections depend on role. |
+
+- **Overview** shows deadlines, feedback, organization applications and team invitations. Use **Requests** to switch between **Available** and **Invited**. A private request invitation grants access to that request only.
+- **Documents** provides search, categories, visibility and security filters. Open a document for preview, security and version history. Authorized admins can open **Manage Knowledge Base** here. Visitors can use **Ask AI** on public organization profiles.
+- **Team** contains Members and Pending invitations. Invite a registered user, renew an expired invitation or cancel a pending one. Members without management rights can open the read-only directory from Dashboard.
+- **Settings** contains the organization name, profile and visibility controls. Only owners can rename an organization. Public discovery also requires verification. Private settings disable anonymous reading.
+- The header bell opens recent notifications and read controls. The avatar opens Profile and Sign out.
+- Existing bookmarks for `/available`, `/invited`, `/requests`, `/invitations`, `/organization/members`, `/organization/knowledge`, `/organization/submissions` and `/outsider` redirect to their corresponding sections. Existing public document and application links still work.
+
 ## Organization verification and discovery
 
-Each Firebase identity gets a personal dashboard at `/personal`. Use Applications to save a draft, verify the applicant mailbox by four-digit OTP and submit for manual Superadmin approval. Organization permissions come from active memberships. The independent reviewer signs in at `/superadmin`.
+Each Firebase identity gets a personal dashboard at `/personal`. Select **Apply for an organization** on Overview to save a draft, verify the applicant mailbox by four-digit OTP and submit for manual Superadmin approval. Organization permissions come from active memberships. The independent reviewer signs in at `/superadmin`.
 
 Before serving traffic, back up PostgreSQL and storage, install the updated requirements and run Alembic as shown below. Revision `f120260001ab` is forward-only. Revision `28a58ced39ff` carries existing approvals forward for eligible active workspaces. Other legacy organizations must complete verification before public discovery and access. Legacy pending applicants must complete the new form. Direct platform provisioning also creates a private workspace.
 
@@ -14,11 +30,11 @@ Set a dedicated random `TRUST_OTP_SECRET` and keep it stable across workers. Set
 
 ## Document exchange
 
-Request and submission codes use PostgreSQL sequences. Each submission inherits its tenant through its request. Published requirements and policies are immutable. Duplicate a request to change them. The original direct upload and inbox remain available.
+Request and submission codes use PostgreSQL sequences. Each submission inherits its tenant through its request. Published requirements and policies are immutable. Duplicate a request to change them. For unsolicited files without a request, use **Submit files privately** on an organization profile. Applicants track these files under **My Submissions → Direct uploads**. Reviewers use **Submissions → Direct file inbox**. These files keep their own review status and history.
 
 - Owners, admins and document managers build requests at `/organization/requests`. Publication requires a future deadline and a named mandatory document. Only verified, active, publicly discoverable portals can offer public requests. Start and expiry are computed on access. Times are stored in UTC and displayed locally.
-- Share `/apply/{id}` for public requests. Private invitations use an expiring grant for one verified email. Email links carry a random token in the URL fragment. Resending rotates its digest. Matching signed-in recipients can also open the grant through `/invited`. Revocation or expiry blocks access, including corrections. Renew access when extending a correction deadline.
-- Applicants discover requests at `/available` or on public profiles. Each account has one application per request at `/my-submissions`. Capacity counts initial submissions, including subsequent withdrawals. Corrections consume no extra slot. Save contact details before leaving. Uploads persist independently.
+- Share `/apply/{id}` for public requests. Private invitations use an expiring grant for one verified email. Email links carry a random token in the URL fragment. Resending rotates its digest. Matching signed-in recipients can also open the grant through `/personal/requests/invited`. Revocation or expiry blocks access, including corrections. Renew access when extending a correction deadline.
+- Applicants discover requests at `/personal/requests/available` or on public profiles. Each account has one application per request at `/my-submissions`. Capacity counts initial submissions, including subsequent withdrawals. Corrections consume no extra slot. Save contact details before leaving. Uploads persist independently.
 - Owners and admins inspect flagged text at `/organization/incoming/security`. Suspicious or unreadable files require replacement. Library uploads and private submissions share the screening pipeline. External files have private storage keys. Application files stay in the private submission workflow. Phase 4 does not index them. Preserve storage alongside the database, including prior versions.
 - Owners, admins and reviewers use `/organization/incoming`. Owners and admins assign reviewers. Start review, accept files or mark individual replacements with feedback, then decide. An explicit correction deadline may extend beyond expiry. Closing, pausing or archiving blocks further uploads. Stale decisions require refreshing the page.
 - API routes under `/api/exchange` cover `available`, `invited`, `apply`, `mine`, `stats`, `notifications` and organization-scoped `requests`, `invitations`, `incoming`, `security` and `stats`. See the Document exchange group at `/docs` for payloads.
@@ -192,7 +208,7 @@ Use the same Hugging Face cache for setup, the API and any standalone worker. Re
 - The worker checks public discovery, publication, member origin, current version, extraction, approval and mandatory screening before generating embeddings. It reuses screened pages or existing page chunks when possible. Changes invalidate outstanding leases. Only ready, included passages matching the current model and chunk policy are searchable. Internal documents and external submissions retain their normal storage and screening workflows.
 - The API runs a background worker outside test mode. To run separately, set `AI_INDEX_WORKER=false` on the API and start `.venv/Scripts/python -m scripts.knowledge worker` with access to the same database, files and models. Workers use row locks, 20-minute leases, three attempts and delayed retries. The one-shot drain processes due jobs only. Backfill preserves original files and skips excluded documents. Older files without current screening remain restricted until screened.
 - Profile and application questions use authorized database fields first. A public request can be selected by title or code. Ambiguous matches prompt a choice. Document questions use title and keyword matching, vector retrieval, reciprocal rank fusion and cross-encoder reranking. Search, saved answers and source previews use the current visitor's permissions. The public reader enforces its own publication rules.
-- Owners and admins manage **Knowledge Base** at `/organization/knowledge`. Inspect indexing details by expanding a title. Exclusion removes derived passages. Restoring a document cannot bypass approval or screening. Super Admin **AI monitoring** shows aggregate metrics and recent decisions without questions or document text. Availability is based on configuration and local cooldowns, not a live quota guarantee.
+- Owners and admins manage **Knowledge Base** under Documents at `/organization/documents/knowledge`. Inspect indexing details by expanding a title. Exclusion removes derived passages. Restoring a document cannot bypass approval or screening. Super Admin **AI monitoring** shows aggregate metrics and recent decisions without questions or document text. Availability is based on configuration and local cooldowns, not a live quota guarantee.
 
 #### Privacy and routing
 
@@ -222,7 +238,7 @@ npm.cmd ci
 npm.cmd run dev -- --host 127.0.0.1
 ```
 
-Open http://127.0.0.1:5173. Apply under Applications or accept an invitation. The workspace switcher lists active memberships. Owners and admins control public settings. Reviewers can also see and process external submissions. Regular members can upload internal files. An internal file needs an explicit publishing action to become public.
+Open http://127.0.0.1:5173. Apply for an organization or accept a membership invitation on Overview. The workspace switcher lists active memberships. Owners and admins control public settings. Reviewers can also see and process external submissions. Regular members can upload internal files. An internal file needs an explicit publishing action to become public.
 
 ## Independent Super Admin setup & emergency recovery
 
