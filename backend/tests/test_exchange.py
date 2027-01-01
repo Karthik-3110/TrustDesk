@@ -27,7 +27,10 @@ def test_requests(flow):
     c(url, body=b, method="PUT", status=409)
     assert c(BASE + "/available?q=" + b["title"])["total"] == 1
     assert c(path)["total"] == 1
-    assert c(p + "/stats")["stats"]["open"] == 1
+    metrics = c(p + "/stats")
+    assert metrics["stats"]["open"] == 1
+    assert metrics["deadlines"][0]["title"] == b["title"]
+    assert not c(p + "/stats", "member")["deadlines"]
     copy = c(url + "/duplicate", body={})
     c(path + "/" + str(copy["id"]) + "/delete", body={})
     for op in ("pause", "resume", "close", "archive"):
@@ -85,6 +88,7 @@ def test_application(flow):
     action(c, mine, "submit", "guest", 409, confirm=True)
     c(incoming, "member", status=403)
     c(p + "/incoming")
+    assert c(p + "/incoming?status=PENDING")["total"] == 1
     c(BASE + "/mine", "guest")
     action(c, incoming, "assign", reviewer=c.owner)
     action(c, incoming, "start")
@@ -105,6 +109,9 @@ def test_application(flow):
     )
     assert response["status"] == "CORRECTION_REQUESTED"
     assert c(mine, "guest")["files"][1]["feedback"] == "Please update"
+    assert c(p + "/incoming?status=PENDING")["total"] == 0
+    assert c(BASE + "/stats", "guest")["deadlines"][0]["status"] == "CORRECTION_REQUESTED"
+    assert not c(BASE + "/stats", "stranger")["deadlines"]
     with SessionLocal.begin() as db:
         db.get(DocumentRequest, int(url.split("/")[-1])).deadline = now() - timedelta(
             days=1
@@ -137,6 +144,7 @@ def test_application(flow):
     assert "private note" not in str(result) and "private note" in str(c(incoming))
     assert c(BASE + "/notifications", "guest")["unread"]
     c(BASE + "/notifications/read", "guest", {})
+    assert not c(BASE + "/notifications", "guest")["unread"]
     assert c(BASE + "/stats", "guest")["stats"]["approved"] == 1
 
 
