@@ -68,20 +68,20 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
   const visitor = await browser.newPage()
   await visitor.goto('/explore/organizations/qa-exchange')
   await click(visitor, 'Ask AI')
-  await expect(visitor.getByLabel(/Allow AI-generated/)).not.toBeChecked()
+  await expect(visitor.getByLabel(/Use AI-generated/)).not.toBeChecked()
   await visitor
     .getByPlaceholder(/Ask a question/)
     .fill('What is the deadline for ' + title + '?')
   await click(visitor, 'Send')
   await expect(
-    visitor.getByText('The deadline for ' + title + ' is', { exact: false }),
+    visitor.getByText('The application deadline for ' + title + ' is', { exact: false }),
   ).toBeVisible()
   await expect(
     visitor.getByRole('link', { name: 'View request', exact: true }),
   ).toHaveAttribute('href', /\/apply\/\d+/)
   await click(visitor, 'Which documents are required?')
   await expect(
-    visitor.getByText(/Updated application \(Required\)/),
+    visitor.locator('li').filter({hasText:/Updated application \(Required\)/}),
   ).toBeVisible()
   await visitor.close()
   const member = await login('member')
@@ -93,13 +93,7 @@ test('publish, submit, request a replacement, resubmit and approve', async ({
     .getByText('View Details')
     .click()
   await click(member, 'Start Application')
-  const assistant = member
-    .locator('summary')
-    .filter({ hasText: 'Application assistant' })
-  await assistant.click()
-  await click(member, 'What is my application status?')
-  await expect(member.getByText(/Application records/)).toBeVisible()
-  await assistant.click()
+  await expect(member.getByText('Application assistant')).toHaveCount(0)
   async function submit(label) {
     await member
       .locator('input[type=file]')
