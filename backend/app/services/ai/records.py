@@ -5,13 +5,12 @@ import unicodedata
 from datetime import UTC
 from difflib import SequenceMatcher
 
-from fastapi import HTTPException
+from sqlalchemy import func
 
 from app.api import exchange
 from app.db.models import DocumentRequest as Request
-from app.db.models import Tenant
+from app.db.models import Submission, Tenant
 from app.services.ai import router
-from app.services.public_library_service import get_public_organization_profile
 from app.services.publishing_service import public_org_filter
 
 ALIASES = {
@@ -42,7 +41,7 @@ ALIASES = {
     "requirments": "requirements",
 }
 PATTERNS = {
-    "ORGANIZATION_INFORMATION": r"\b(website|web site|contact|email|industry|about (?:this |the |your )?organization|organization (?:about|profile|description|information|name)|who are you|what does .*organization do|tell me about)\b",
+    "ORGANIZATION_INFORMATION": r"\b(website|web site|contact|email|industry|about (?:this |the |your )?organization|organization (?:about|profile|description|information|name)|who are you|what does .*organization do|organization type|what do you do)\b",
     "LIST_DOCUMENT_REQUESTS": r"\b(what|which|list|show|any|all|available|open|active|current|upcoming)\b.*\b(requests|applications|openings)\b|\b(requests|applications)\b.*\b(open|available|active|upcoming)\b",
     "REQUEST_DEADLINE": r"\b(deadline|dead line|last (?:date|day|time)|due (?:date|by)|(?:till|until|by) when|when .*?(?:clos\w*|expire\w*|end\w*|submit\w*|due)|cutoff date|closing date|end date)\b",
     "REQUEST_OPENING_DATE": r"\b(opening date|start date|when .*?(open|start|begin)\w*|opens on|from when)\b",
@@ -83,22 +82,20 @@ def normalize(value):
     return " ".join(ALIASES.get(w, w) for w in words)
 
 
-def intents(question, scope, previous=""):
+def intents(question, previous=""):
     q = normalize(question)
-    primary = router.analyze(q, scope)
+    primary = router.analyze(q)
     if router.DANGEROUS.search(question):
         return ["OUT_OF_SCOPE"]
-    if scope != "personal" and re.search(
+    if re.search(
         r"\b(my application status|my feedback|my application history|my missing documents)\b",
         q,
     ):
         return ["OUT_OF_SCOPE"]
-    if (
-        primary in router.DATABASE
-        and primary != "DEADLINE"
-        and (primary != "MISSING_DOCUMENTS" or re.search(r"missing|still need", q))
-    ):
-        return [primary]
+    if re.search(
+        r"\b(skills?|certifications?|experience|education|his|her)\b", q
+    ) and not re.search(r"\b(apply|upload|request|deadline)\b", q):
+        return []
     explicit_policy = re.search(
         r"\b(policy|policies|guidelines|handbook|notice|faq)\b", q
     )
@@ -120,6 +117,12 @@ def intents(question, scope, previous=""):
         "what documents",
     ):
         result = ["REQUIRED_DOCUMENTS"]
+    if (
+        not result
+        and re.search(r"\b(?:tell me about|resume|internships?|experience)\b", q)
+        and not re.search(r"\brequest\b", q)
+    ):
+        return []
     if not result and (CODE.search(q) or re.search(r"\brequest\b", q)):
         result = ["REQUEST_STATUS"]
     if previous and (
@@ -127,17 +130,12 @@ def intents(question, scope, previous=""):
         or result == ["REQUEST_STATUS"]
         and not re.search(PATTERNS["REQUEST_STATUS"], q)
     ):
-        prior = intents(previous, scope)
+        prior = intents(previous)
         if (
             prior
             and prior[0] in PATTERNS
             and prior[0] not in ("ORGANIZATION_INFORMATION", "LIST_DOCUMENT_REQUESTS")
-            and (
-                CODE.search(q)
-                or "request" in q
-                or len(q.split()) <= 4
-                and primary == "SIMPLE_FACT"
-            )
+            and (CODE.search(q) or "request" in q or q.isdecimal())
         ):
             result = prior
     if not result and re.search(
@@ -215,12 +213,12 @@ def timestamp(value):
     )
 
 
-def card(db, r, submission=None):
-    try:
-        exchange.writable(db, r, submission)
-        allowed = True
-    except HTTPException:
-        allowed = False
+def card(r, filled):
+    allowed = (
+        exchange.state(r) == "OPEN"
+        and bool(r.deadline)
+        and (not r.capacity or filled.get(r.id, 0) < r.capacity)
+    )
     return {
         "id": r.id,
         "code": exchange.code(r),
@@ -230,7 +228,7 @@ def card(db, r, submission=None):
         "deadline": r.deadline.isoformat() if r.deadline else None,
         "start": r.start.isoformat() if r.start else None,
         "can_apply": allowed,
-        "link": f"/my-submissions/{submission.id}" if submission else f"/apply/{r.id}",
+        "link": f"/apply/{r.id}",
     }
 
 
@@ -240,7 +238,7 @@ def requirements(items):
         kind = "Required" if item["required"] else "Optional"
         formats = ", ".join(item["formats"]).upper()
         lines.append(
-            f"- {item['name']} ({kind}) · {formats} · {item['mb']} MB per file · Maximum files {item['files']} "
+            f"{len(lines) + 1}. **{item['name']}** ({kind}) · {formats} · {item['mb']} MB per file · Maximum files {item['files']} "
             + " ".join(
                 filter(None, [item.get("description"), item.get("instructions")])
             )
@@ -248,35 +246,29 @@ def requirements(items):
     return "\n".join(lines) or "No document requirements are listed."
 
 
-def describe(r, entry, topics, s, question):
+def describe(r, entry, topics, question):
     lines = []
-    items = (
-        s.requirement_snapshot
-        if s and s.requirement_snapshot is not None
-        else r.spec["requirements"]
-    )
+    items = r.spec["requirements"]
     if "REQUEST_DEADLINE" in topics or "APPLICATION_INSTRUCTIONS" in topics:
         lines.append(
-            f"The deadline for {r.title} is {timestamp(r.deadline)}."
+            f"The application deadline for **{r.title}** is **{timestamp(r.deadline)}**."
             if r.deadline
             else f"No deadline is listed for {r.title}."
         )
+    if "APPLICATION_LINK" in topics:
+        lines.append(f"Open **{r.title}** using the request link below.")
     if "REQUEST_OPENING_DATE" in topics:
         lines.append(f"Opening date for {r.title} — {timestamp(r.start)}")
-    lines.append(f"{r.title} · {entry['status'].title()}")
-    if s and s.correction_due:
-        lines.append(f"Correction deadline — {timestamp(s.correction_due)}")
+    if "REQUEST_STATUS" in topics:
+        lines.append(f"**{r.title}** is {entry['status'].lower()}.")
+        if r.spec.get("description"):
+            lines.append(r.spec["description"])
     if not entry["can_apply"]:
         lines.append("Submission is unavailable for this request right now.")
     if "APPLICATION_INSTRUCTIONS" in topics and entry["can_apply"]:
-        if s:
-            lines.append(
-                "1. Open your application.\n2. Upload or replace the required files.\n3. Review your application and confirm submission before the applicable deadline."
-            )
-        else:
-            lines.append(
-                "1. Open the request and sign in with a verified account.\n2. Start or resume your application.\n3. Upload the required files.\n4. Review, confirm and submit before the deadline."
-            )
+        lines.append(
+            "1. Open the request and sign in with a verified account.\n2. Start or resume your application.\n3. Upload the required files.\n4. Review, confirm and submit before the deadline."
+        )
     if set(topics) & {
         "APPLICATION_INSTRUCTIONS",
         "ELIGIBILITY_REQUIREMENTS",
@@ -318,7 +310,7 @@ def describe(r, entry, topics, s, question):
     return "\n\n".join(lines)
 
 
-def answer(db, t, ctx, user, question, topics, selected):
+def answer(db, t, user, question, topics, selected):
     """Rebuild cards and text from authorized rows, including on history reads."""
     if topics == ["OUT_OF_SCOPE"]:
         return {
@@ -332,26 +324,26 @@ def answer(db, t, ctx, user, question, topics, selected):
     listing = "LIST_DOCUMENT_REQUESTS" in topics
     lines = []
     options = []
-    s = None
     if profile:
-        if db.query(Tenant).filter(Tenant.id == t.id, public_org_filter()).first():
-            info = get_public_organization_profile(db, slug=t.slug, current_user=user)
-            lines.extend(
+        email = t.public_contact_email if t.public_contact_enabled else None
+        lines.extend(
+            dict.fromkeys(
                 filter(
                     None,
                     [
-                        info["name"],
-                        info["description"],
-                        info["industry"],
-                        info["website"] or "No public website listed.",
-                        info["public_contact_email"]
-                        or "No public contact email listed.",
+                        f"**{t.name}**",
+                        t.description,
+                        t.organization_type,
+                        t.industry,
+                        t.website or "No public website listed.",
+                        email or "No public contact email listed.",
                     ],
                 )
             )
-        else:
-            lines.append("No public profile is available.")
-    if listing or profile and len(topics) == 1:
+        )
+    if profile and len(topics) == 1:
+        rows, outcome = [], "PROFILE"
+    elif listing:
         rows = [
             r
             for r, _ in exchange.discover(db)
@@ -360,27 +352,26 @@ def answer(db, t, ctx, user, question, topics, selected):
         ]
         if "upcoming" in normalize(question):
             rows = visible(db, t).filter(exchange.effective() == "SCHEDULED").all()
-        lines.append(f"{len(rows)} available request(s)." if rows else NO_REQUESTS)
+        lines.append(
+            (
+                "1 available request."
+                if len(rows) == 1
+                else f"{len(rows)} available requests."
+            )
+            if rows
+            else NO_REQUESTS
+        )
         outcome = "LIST" if rows else "NONE"
     else:
-        if isinstance(ctx, tuple):
-            r, s = ctx
-            rows = (
-                [r]
-                if not CODE.search(normalize(question))
-                else resolve([r], question, None)
-            )
-            candidates = [r]
-        else:
-            candidates = visible(db, t).all()
-            rows = resolve(candidates, question, selected)
+        candidates = visible(db, t).all()
+        rows = resolve(candidates, question, selected)
         if len(rows) == 1:
             exchange.access(db, rows[0], user)
             outcome = "MATCHED"
         elif rows:
             outcome = "AMBIGUOUS"
             lines.append("Which request do you mean? Choose a request below.")
-            options = [exchange.code(r) for r in rows[:10]]
+            options = []
         else:
             outcome = "NO_MATCH" if candidates else "NONE"
             lines.append(
@@ -388,9 +379,20 @@ def answer(db, t, ctx, user, question, topics, selected):
                 if candidates
                 else NO_REQUESTS
             )
-    cards = [card(db, r, s) for r in rows]
+    capped = [r.id for r in rows if r.capacity]
+    filled = (
+        dict(
+            db.query(Submission.request_id, func.count())
+            .filter(Submission.request_id.in_(capped), Submission.submitted.isnot(None))
+            .group_by(Submission.request_id)
+            .all()
+        )
+        if capped
+        else {}
+    )
+    cards = [card(r, filled) for r in rows]
     if outcome == "MATCHED":
-        lines.append(describe(rows[0], cards[0], topics, s, question))
+        lines.append(describe(rows[0], cards[0], topics, question))
     choice = rows[0].id if len(rows) == 1 else None
     if choice:
         options = [
