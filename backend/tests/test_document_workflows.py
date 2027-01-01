@@ -38,6 +38,8 @@ def test_document_lifecycle(workspace):
     locked = send(fields, pdf("Confidential report", True))
     assert locked.status_code == 415
     assert "password-protected" in locked.json()["detail"]
+    category = api.post(base + "/categories", headers=owner, json={"name": "Policies"}).json()
+    fields["category_id"] = category["id"]
     rid = str(uuid4())
     with ThreadPoolExecutor(2) as pool:
         pair = list(pool.map(lambda d: send(d).json(), [{**fields, "request_id": rid}, {}]))
@@ -45,6 +47,9 @@ def test_document_lifecycle(workspace):
     assert public["publication_status"] == "published", public
     assert private["publication_status"] == "internal"
     assert public["document_id"] != private["document_id"]
+    filtered = api.get(base, params={"category_id": category["id"]}, headers=owner).json()
+    assert [row["document_id"] for row in filtered] == [public["document_id"]]
+    assert api.get(base, params={"category_id": uuid4()}, headers=owner).json() == []
     assert send({**fields, "request_id": rid}).json()["document_id"] == public["document_id"]
     assert send({"request_id": rid}, unsafe).status_code == 409
     assert api.get("/api/public/documents/" + private["document_id"]).status_code == 404
@@ -279,7 +284,7 @@ def test_platform_settings_and_error_paths(workspace):
 
     from app.services import invitation_service, organization_service
 
-    api, h, _ = workspace
+    api, h, org = workspace
     with SessionLocal() as db:
         user = db.query(User).first()
         with patch.object(
@@ -292,11 +297,42 @@ def test_platform_settings_and_error_paths(workspace):
                 # Preserve the original driver error for the central HTTP handler.
                 with pytest.raises(ProgrammingError):
                     call(db, **args)
+    from app.db.models import PlatformSettings
+
     path = "/api/admin/settings?accept_requests="
+    flag = "/api/organization-requests/availability"
+    endpoint = "/api/applications"
+    payload = {"fields": {"display_name": "Keep this draft"}}
+    guest = h["guest"]
+    assert api.get(flag).json() == {"accept_requests": True}
+    draft = api.post(endpoint, json=payload, headers=guest).json()["id"]
+    detail = "/api/organization-requests/" + draft
+    before = api.get(detail, headers=guest).json()
+    paused = {
+        "detail": "New organization registrations are temporarily paused.",
+        "code": "ORGANIZATION_REGISTRATION_PAUSED",
+    }
+    def blocked(response):
+        assert response.status_code == 409
+        assert response.json() == paused
+
     assert api.patch(path + "false", headers=h["member"]).status_code == 401
     try:
-        assert api.patch(path + "false", headers=h["platform"]).status_code == 200
-        assert (
+        assert api.patch(path + "false", headers=h["platform"]).json() == {"accept_requests": False}
+        with SessionLocal() as db:
+            assert db.get(PlatformSettings, 1).accept_requests is False
+        assert api.get("/api/admin/overview", headers=h["platform"]).json()["accept_requests"] is False
+        availability = api.get(flag)
+        assert availability.json() == {"accept_requests": False}
+        assert "no-store" in availability.headers["cache-control"]
+        blocked(api.post(endpoint, headers=guest, json=payload))
+        blocked(api.post(endpoint, params={"organization_id": org["organization_id"]},
+                         headers=h["owner"], json=payload))
+        url = endpoint + "/" + draft
+        blocked(api.put(url, headers=guest, json={"fields": {}}))
+        for action in ("/begin", "/submit", "/email/issue", "/email/verify"):
+            blocked(api.post(url + action, headers=guest, json={}))
+        blocked(
             api.post(
                 "/api/organization-requests",
                 headers=h["guest"],
@@ -307,11 +343,15 @@ def test_platform_settings_and_error_paths(workspace):
                     "designation": "Lead",
                     "purpose": "Verify pause",
                 },
-            ).status_code
-            == 409
+            )
         )
+        assert api.get(detail, headers=guest).json() == before
+        assert [r["id"] for r in api.get("/api/organization-requests/my", headers=guest).json()] == [draft]
+        assert api.get("/api/organizations/" + org["organization_id"], headers=h["owner"]).is_success
     finally:
         assert api.patch(path + "true", headers=h["platform"]).status_code == 200
+    assert api.get(flag).json() == {"accept_requests": True}
+    assert api.put(url, headers=guest, json=payload).is_success
 
 
 def test_storage_collision_preserves_existing_file(tmp_path, monkeypatch):
