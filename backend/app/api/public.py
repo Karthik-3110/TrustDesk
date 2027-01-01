@@ -3,7 +3,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
 
 from app.core.security import get_optional_current_user
 from app.db.database import DB
@@ -11,12 +10,6 @@ from app.db.models import User
 from app.services import public_library_service
 
 router = APIRouter(prefix="/api/public", tags=["public-library"])
-
-
-class PublicAskRequest(BaseModel):
-    question: str = Field(..., min_length=3, max_length=600)
-    organization_slug: str | None = None
-    top_k: int = Field(default=5, ge=1, le=8)
 
 
 @router.get("/organizations")
@@ -143,19 +136,4 @@ def download_public_document(
         media_type=mime,
         filename=filename,
         content_disposition_type="attachment",
-    )
-
-
-@router.post("/ask")
-def ask_public_ai(
-    payload: PublicAskRequest,
-    current_user: Annotated[User | None, Depends(get_optional_current_user)],
-    db: DB,
-):
-    return public_library_service.answer_public_question(
-        db,
-        question=payload.question,
-        organization_slug=payload.organization_slug,
-        current_user=current_user,
-        top_k=payload.top_k,
     )
