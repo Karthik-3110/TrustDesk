@@ -1,3 +1,4 @@
+import { useRegistration, RegistrationNotice } from './Registration'
 import { useEffect, useState } from 'react'
 import {
   Link,
@@ -238,6 +239,8 @@ export function RequestOrganizationPage() {
         stage,
       ))
 
+  const registration = useRegistration(editing)
+
   // Pre-populate applicant name and email from logged-in user for new drafts
   useEffect(() => {
     if (!requestId && user) {
@@ -366,6 +369,7 @@ export function RequestOrganizationPage() {
     try {
       await fn()
     } catch (e) {
+      if (registration.handlePause(e)) return
       const { fieldErrors: parsed, formError } = extractFieldErrors(e)
       if (Object.keys(parsed).length) {
         applyFieldErrors(parsed)
@@ -559,9 +563,23 @@ export function RequestOrganizationPage() {
     )
   }
 
+  if (editing && registration.status !== 'open') {
+    return (
+      <section className="page stack">
+        <h1>Organization registration</h1>
+        <div className="panel stack">
+          <RegistrationNotice {...registration} />
+          <Link className="btn" to="/personal">Back to dashboard</Link>
+        </div>
+        {item && <div className="panel stack"><Summary item={item} /></div>}
+        {error && <p role="alert">{error}</p>}
+      </section>
+    )
+  }
+
   return (
     <section className="page stack">
-      <Link className="kicker" to="/requests">
+      <Link className="kicker" to="/personal#applications">
         Personal / Organization applications
       </Link>
       <h1>
@@ -605,7 +623,7 @@ export function RequestOrganizationPage() {
         <p>{error ? 'Unable to open application.' : 'Loading application...'}</p>
       ) : (
         <fieldset disabled={busy} className="panel stack min-w-0">
-          {submitted && <Summary item={item} />}
+          {!editing && <Summary item={item} />}
 
           {!submitted && editing && step === 0 && (
             <>
