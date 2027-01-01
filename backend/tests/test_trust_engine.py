@@ -90,8 +90,18 @@ def test_verification_and_tenant_boundaries(monkeypatch):
         post(path + "/email/verify", {"code": code}, status=409)
         assert len(code) == 4
         post(path + "/domain/issue", status=409)
+        switch = "/api/admin/settings?accept_requests="
+        try:
+            assert api.patch(switch + "false", headers=admin).is_success
+            assert post(path + "/submit", status=409)["code"] == "ORGANIZATION_REGISTRATION_PAUSED"
+        finally:
+            assert api.patch(switch + "true", headers=admin).is_success
         post(path + "/submit")
-        item = post(approve, {}, admin)
+        try:
+            assert api.patch(switch + "false", headers=admin).is_success
+            item = post(approve, {}, admin)
+        finally:
+            assert api.patch(switch + "true", headers=admin).is_success
         org = item["approved_organization_id"]
         base = "/api/organizations/" + org
         assert api.get(base + "/overview", headers=owner).is_success
